@@ -5,9 +5,10 @@ import { ArrowDownRight, ArrowUpRight, CircleHelp, Layers3, MapPin, ScanLine, Su
 import MapPanel, { INITIAL_POSITION, PLACES, type MapPosition, type Viewport } from './map-panel';
 import { DEFAULT_LAYERS, LAYERS } from './demo-building';
 import type { AnalysisResult } from './analysis';
-import type { FeatureCollection, Polygon } from 'geojson';
+import type { Feature, FeatureCollection, MultiPolygon, Polygon } from 'geojson';
 import { cachedManifest, coverageGeometry, createPreviewLoader, createTileStore, loadAvailable, readModels, type PanelFeature, type RoofFeature, type PrecomputedModel } from './client-precomputed';
 import { estimateSolar } from './client-solar';
+import { attachRelief, onRoofs, toFootprints, toPhoto, type ReliefProperties } from './client-relief';
 
 export default function Workspace({ vworldEnabled }: { vworldEnabled: boolean }) {
   const [target, setTarget] = useState<MapPosition>(INITIAL_POSITION);
@@ -33,16 +34,27 @@ export default function Workspace({ vworldEnabled }: { vworldEnabled: boolean })
   const [store] = useState(createTileStore);
   const panelLoader = useMemo(() => selectedModel ? createPreviewLoader('panel', selectedModel, store) : null, [selectedModel, store]);
   const roofLoader = useMemo(() => selectedRoofModel ? createPreviewLoader('roof', selectedRoofModel, store) : null, [selectedRoofModel, store]);
-  const visiblePanels = useMemo(() => ({type:'FeatureCollection' as const, features:previewPanels.filter((panel)=>panel.properties.confidence >= panelThreshold)}), [previewPanels, panelThreshold]);
-  const visibleRoofs = useMemo(() => ({type:'FeatureCollection' as const, features:previewRoofs}), [previewRoofs]);
-  const [resultSettings, setResultSettings] = useState<string | null>(null);
-  const currentSettings = JSON.stringify({ viewport, panelThreshold, selectedModel, selectedRoofModel });
-  const activeRequest = useRef(0);
+  // The relief layer depends only on the map, so the latest one serves every model.
+  const [reliefLayer, setReliefLayer] = useState('');
+  const reliefLoader = useMemo(() => reliefLayer ? createPreviewLoader('relief', reliefLayer, store) : null, [reliefLayer, store]);
+  const [reliefBuildings, setReliefBuildings] = useState<RoofFeature[]>([]);
   const [visibility, setVisibility] = useState(DEFAULT_LAYERS);
+  // Roofs and panels are drawn where the aerial photo shows them. With 3D buildings on they are
+  // moved onto the footprints the buildings are extruded from (relief displacement removed).
+  const onFootprints = visibility.buildings;
+  const placedPanels = useMemo(() => attachRelief(previewPanels.filter((panel)=>panel.properties.confidence >= panelThreshold), reliefBuildings), [previewPanels, reliefBuildings, panelThreshold]);
+  const visiblePanels = useMemo(() => onRoofs({type:'FeatureCollection', features:onFootprints ? toFootprints(placedPanels) : placedPanels}, .15), [placedPanels, onFootprints]);
+  const visibleRoofs = useMemo(() => onRoofs({type:'FeatureCollection', features:onFootprints ? toFootprints(previewRoofs) : previewRoofs}, .05), [previewRoofs, onFootprints]);
+  const shownAnalysis = useMemo(() => analysis && {...analysis, available_roofs:onRoofs({type:'FeatureCollection', features:(f => onFootprints ? f : toPhoto(f))(analysis.available_roofs.features as Feature<Polygon | MultiPolygon, ReliefProperties>[])}, .1)}, [analysis, onFootprints]);
+  const [resultSettings, setResultSettings] = useState<string | null>(null);
+  const currentSettings = JSON.stringify({ viewport, panelThreshold, selectedModel, selectedRoofModel, reliefLayer });
+  const activeRequest = useRef(0);
   const [showCoverage, setShowCoverage] = useState(true);
   useEffect(() => () => { activeRequest.current++; }, []);
   useEffect(() => {
     let cancelled = false;
+    // Without a relief layer, roofs and panels are shown uncorrected.
+    readModels('relief').then((layers) => { if (!cancelled) setReliefLayer(layers[layers.length - 1]?.id ?? ''); }).catch(() => {});
     Promise.all([readModels('panel'), readModels('roof')]).then(([available, roofs]) => {
       if (cancelled) return;
       setModels(available);
@@ -81,6 +93,14 @@ export default function Workspace({ vworldEnabled }: { vworldEnabled: boolean })
   }, [panelLoader, viewport]);
   useEffect(() => {
     let cancelled = false;
+    if (!reliefLoader || !viewport) return;
+    const timer = setTimeout(() => {
+      void reliefLoader(viewport).then(({features}) => { if (!cancelled) setReliefBuildings(features); }).catch(() => {});
+    }, 200);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [reliefLoader, viewport]);
+  useEffect(() => {
+    let cancelled = false;
     if (!roofLoader || !viewport) return;
     const timer = setTimeout(() => {
       void roofLoader(viewport).then(({features}) => {
@@ -100,9 +120,11 @@ export default function Workspace({ vworldEnabled }: { vworldEnabled: boolean })
       if (!selectedModel) throw new Error('사용할 사전 추론 모델이 없습니다.');
       if (!selectedRoofModel) throw new Error('사용할 사전 추론 옥상 모델이 없습니다.');
       const progress = (message: string) => { if (sequence === activeRequest.current) setNotice(message); };
-      const { panels, roofs, panelManifest: manifest, roofManifest, coverage: analyzedCoverage, processed, partial } = await loadAvailable(selectedModel,selectedRoofModel,viewport,panelThreshold,progress,store);
+      const { panels, roofs, reliefBuildings: leaning, panelManifest: manifest, roofManifest, coverage: analyzedCoverage, processed, partial } = await loadAvailable(selectedModel,selectedRoofModel,viewport,panelThreshold,progress,store,reliefLayer || undefined);
       // A fully covered viewport needs no clipping to the processed tiles.
-      const result = await estimateSolar(viewport,panels,roofs,progress,partial ? analyzedCoverage : undefined);
+      // Areas and shading are computed on the building footprints, so roofs and panels seen
+      // on leaning buildings are first moved back onto them.
+      const result = await estimateSolar(viewport,toFootprints(attachRelief(panels,leaning)),toFootprints(roofs),progress,partial ? analyzedCoverage : undefined);
       if (sequence !== activeRequest.current) return;
       result.models.panel=manifest.model;
       result.models.roof=roofManifest.model;
@@ -145,7 +167,7 @@ export default function Workspace({ vworldEnabled }: { vworldEnabled: boolean })
                 {PLACES.map((place) => <button type="button" key={place.name} onClick={() => setTarget({ ...place })}>{place.name}</button>)}
               </div>
             </div>
-            <MapPanel target={target} onViewport={onViewport} visibility={visibility} showCoverage={showCoverage} vworldEnabled={vworldEnabled} analysis={analysis} coverage={coverage} panels={visiblePanels} roofs={visibleRoofs} />
+            <MapPanel target={target} onViewport={onViewport} visibility={visibility} showCoverage={showCoverage} vworldEnabled={vworldEnabled} analysis={shownAnalysis} coverage={coverage} panels={visiblePanels} roofs={visibleRoofs} />
           </section>
 
           <section className="panel settings min-w-0" aria-labelledby="settings-heading">

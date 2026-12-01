@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
-import { Box, Compass, Crosshair, Globe2, LocateFixed, Minus, Plus, X } from 'lucide-react';
+import { Box, Compass, Crosshair, Globe2, LocateFixed, Minus, Navigation2, Plus, X } from 'lucide-react';
 import type { GeoJSONSource, Map as MapLibreMap, StyleSpecification } from 'maplibre-gl';
 import { DEMO_BUILDING, hitDemoBuilding, registerDemoScene, syncDemoLayers, type LayerVisibility } from './demo-building';
 import { BUILDING_LAYER, BUILDING_SOURCE, BUILDING_ZOOM, EMPTY_BUILDINGS, KOREA_BOUNDS, type BuildingCollection, type BuildingInfo } from './vworld-map';
@@ -52,6 +52,8 @@ export default function MapPanel({ target, onViewport, visibility, showCoverage,
   const mapRef = useRef<MapLibreMap | null>(null);
   const pending = useRef(target);
   const realBuildingMode = useRef(visibility.buildings);
+  const raisedRef = useRef(visibility.buildings);
+  raisedRef.current = visibility.buildings;
   const analysisRef = useRef(analysis);
   analysisRef.current = analysis;
   const panelsRef = useRef(panels);
@@ -69,8 +71,12 @@ export default function MapPanel({ target, onViewport, visibility, showCoverage,
       const source = activeMap.getSource<GeoJSONSource>(id);
       if (source) source.setData(data);
       else {
+        // Flat on the photo in 2D; with 3D buildings, raised onto the roof heights (baseM/topM).
+        const raised = raisedRef.current;
         activeMap.addSource(id, { type: 'geojson', data });
-        activeMap.addLayer({ id, source: id, type: 'fill', paint: { 'fill-color': color, 'fill-opacity': 0.65 } });
+        activeMap.addLayer({ id, source: id, type: 'fill', layout: { visibility: raised ? 'none' : 'visible' }, paint: { 'fill-color': color, 'fill-opacity': 0.65 } });
+        activeMap.addLayer({ id: `${id}-3d`, source: id, type: 'fill-extrusion', layout: { visibility: raised ? 'visible' : 'none' },
+          paint: { 'fill-extrusion-color': color, 'fill-extrusion-opacity': 0.9, 'fill-extrusion-base': ['coalesce', ['get', 'baseM'], 0], 'fill-extrusion-height': ['coalesce', ['get', 'topM'], 0.3] } });
       }
     }
   };
@@ -80,6 +86,7 @@ export default function MapPanel({ target, onViewport, visibility, showCoverage,
   const [streets, setStreets] = useState(!vworldEnabled);
   const [viewingDemo, setViewingDemo] = useState(false);
   const [tilted, setTilted] = useState(false);
+  const [bearing, setBearing] = useState(0);
   const [buildingCount, setBuildingCount] = useState(0);
   const [selection, setSelection] = useState<'demo' | BuildingInfo | null>(null);
   const [buildingStatus, setBuildingStatus] = useState<'zoom' | 'loading' | 'empty' | 'ready' | 'partial' | 'error'>('zoom');
@@ -144,9 +151,8 @@ export default function MapPanel({ target, onViewport, visibility, showCoverage,
       if (!mounted || !container.current) return;
       maplibregl.setWorkerUrl('/maplibre-gl-worker.mjs');
       const initial = pending.current;
-      const activeMap = new maplibregl.Map({ container: container.current, style: mapStyle(vworldEnabled), center: [initial.lng, initial.lat], zoom: initial.zoom, minZoom: 5, maxZoom: 20, maxPitch: 65, renderWorldCopies: false, dragRotate: false, touchPitch: false });
+      const activeMap = new maplibregl.Map({ container: container.current, style: mapStyle(vworldEnabled), center: [initial.lng, initial.lat], zoom: initial.zoom, minZoom: 5, maxZoom: 20, maxPitch: 65, renderWorldCopies: false });
       map = mapRef.current = activeMap;
-      activeMap.touchZoomRotate.disableRotation();
       timeout = setTimeout(() => {
         if (!usingAerial) { unavailable(); return; }
         usingAerial = false;
@@ -188,8 +194,11 @@ export default function MapPanel({ target, onViewport, visibility, showCoverage,
       };
       activeMap.on('styledata', registerScene);
       activeMap.on('load', registerScene);
+      // Right-drag (or Ctrl+drag) and two-finger gestures rotate and tilt the view.
+      activeMap.on('rotate', () => setBearing(activeMap.getBearing()));
       activeMap.on('moveend', () => {
         setTilted(activeMap.getPitch() > 0);
+        setBearing(activeMap.getBearing());
         updateViewport();
         loadBuildings(activeMap);
       });
@@ -251,11 +260,18 @@ export default function MapPanel({ target, onViewport, visibility, showCoverage,
     realBuildingMode.current = visibility.buildings && !viewingDemo;
     const map = mapRef.current;
     if (!map) return;
-    syncDemoLayers(map, viewingDemo ? visibility : HIDDEN_DEMO);
-    if (map.getLayer(BUILDING_LAYER)) map.setLayoutProperty(BUILDING_LAYER, 'visibility', realBuildingMode.current ? 'visible' : 'none');
-    for (const [id, shown] of [['analysis-available_roofs', visibility.available], ['analysis-detected_roofs', visibility.roofs], ['analysis-existing_panels', visibility.panels]] as const) {
-      if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', shown && !viewingDemo ? 'visible' : 'none');
-    }
+    const apply = () => {
+      syncDemoLayers(map, viewingDemo ? visibility : HIDDEN_DEMO);
+      if (map.getLayer(BUILDING_LAYER)) map.setLayoutProperty(BUILDING_LAYER, 'visibility', realBuildingMode.current ? 'visible' : 'none');
+      for (const [id, shown] of [['analysis-available_roofs', visibility.available], ['analysis-detected_roofs', visibility.roofs], ['analysis-existing_panels', visibility.panels]] as const) {
+        const visible = shown && !viewingDemo;
+        if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', visible && !visibility.buildings ? 'visible' : 'none');
+        if (map.getLayer(`${id}-3d`)) map.setLayoutProperty(`${id}-3d`, 'visibility', visible && visibility.buildings ? 'visible' : 'none');
+      }
+    };
+    // Layout changes throw while the style is still loading; apply them once it is ready.
+    if (map.isStyleLoaded()) apply();
+    else { map.once('idle', apply); return () => { map.off('idle', apply); }; }
   }, [visibility, viewingDemo, analysis]);
 
   useEffect(() => { if (popupOpen) closeButton.current?.focus({ preventScroll: true }); }, [popupOpen]);
@@ -302,6 +318,9 @@ export default function MapPanel({ target, onViewport, visibility, showCoverage,
           setViewingDemo(false); setSelection(null);
           mapRef.current?.jumpTo({ center: [target.lng, target.lat], zoom: target.zoom, pitch: 0, bearing: 0 });
         }} aria-label="선택한 도시로 돌아가기"><LocateFixed size={17} aria-hidden="true" /></button>
+        <button type="button" disabled={state !== 'ready'} onClick={() => mapRef.current?.easeTo({ bearing: 0, duration: 300 })}
+          aria-label="북쪽을 위로" title="북쪽을 위로 · 마우스 오른쪽(또는 Ctrl) 드래그로 회전·기울이기">
+          <Navigation2 size={17} aria-hidden="true" style={{ transform: `rotate(${-bearing}deg)` }} /></button>
         {vworldEnabled && <button type="button" className="map-view-mode" disabled={state !== 'ready'} aria-label={tilted && !viewingDemo ? '2D 보기' : '3D 보기'} onClick={() => {
           const map = mapRef.current;
           if (!map) return;

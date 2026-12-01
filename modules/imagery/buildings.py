@@ -1,14 +1,15 @@
-"""Fetch complete VWorld building footprints for one z19 tile."""
+"""Fetch complete VWorld building footprints for one z19 tile (optionally with neighbouring tiles)."""
 import requests
 from pyproj import Transformer
 from modules.imagery.tiles import tile_transform
 
 
-def fetch_buildings(x, y, *, key, domain=''):
+def fetch_buildings(x, y, *, key, domain='', margin=0):
+    """Footprints intersecting tile (x, y) grown by `margin` tiles on every side."""
     affine = tile_transform(x, y)
     project = Transformer.from_crs(3857, 4326, always_xy=True)
-    west, north = project.transform(*(affine * (0, 0)))
-    east, south = project.transform(*(affine * (256, 256)))
+    west, north = project.transform(*(affine * (-256 * margin, -256 * margin)))
+    east, south = project.transform(*(affine * (256 * (margin + 1), 256 * (margin + 1))))
     features = []
     for page in range(1, 11):
         params = {'key': key, 'service': 'data', 'version': '2.0', 'request': 'GetFeature',

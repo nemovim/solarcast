@@ -52,3 +52,6 @@ models/
 
 # 개인별 마스킹 결과
 /data/bitgaram/annotations_v2/
+
+# 이동량 레이어 작업 파일
+/outputs/relief-work/

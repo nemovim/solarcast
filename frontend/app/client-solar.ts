@@ -6,6 +6,7 @@ import type { AnalysisResult, Summary } from './analysis';
 import type { BuildingInfo, BuildingCollection } from './vworld-map';
 import { extent } from './client-imagery';
 import type { PanelFeature, RoofFeature } from './client-precomputed';
+import { reliefOf } from './client-relief';
 
 type PolygonFeature = Feature<Polygon | MultiPolygon>;
 type Building = { geometry: PolygonFeature; bbox: number[]; height: number; name: string; id: string; source: string };
@@ -270,6 +271,8 @@ export async function estimateSolar(viewport: Viewport, panels: PanelFeature[], 
   // Roof tiles are one MultiPolygon per tile; splitting them lets each building rasterize only
   // the nearby parts.
   const roofParts=roofs.flatMap((roof) => roof.geometry.type === 'Polygon' ? [roof.geometry.coordinates] : roof.geometry.coordinates);
+  // Image shift of the roof each part came from, so results can be drawn back on the photo.
+  const roofReliefs=roofs.flatMap((roof) => Array(roof.geometry.type === 'Polygon' ? 1 : roof.geometry.coordinates.length).fill(reliefOf(roof)));
   const roofBounds=roofParts.map((roof)=>turf.bbox(turf.polygon(roof)));
   const panelParts=panelGeometries.flatMap((panel) => panel.geometry.type === 'Polygon' ? [panel.geometry.coordinates] : panel.geometry.coordinates);
   const panelBounds=panelParts.map((panel)=>turf.bbox(turf.polygon(panel)));
@@ -299,7 +302,14 @@ export async function estimateSolar(viewport: Viewport, panels: PanelFeature[], 
     // Clip the displayed outline only when the analysis area actually cuts it.
     const footprint=roiCells===footprintCells ? building.geometry : intersection(building.geometry,roi) ?? building.geometry;
     const near=(bounds: number[]) => boxesOverlap(bounds,building.bbox);
-    const usable=rasterize(frame,roofParts.filter((_,i)=>near(roofBounds[i])).map(toUV));
+    const nearRoofs=roofParts.map((_,i)=>i).filter((i)=>near(roofBounds[i]));
+    const usable=rasterize(frame,nearRoofs.map((i)=>toUV(roofParts[i])));
+    // The building's relief comes from the roof part overlapping its outline the most.
+    let relief: [number, number]=[0,0], overlap=0;
+    for (const i of nearRoofs) {
+      const b=roofBounds[i], o=Math.max(0,Math.min(b[2],building.bbox[2])-Math.max(b[0],building.bbox[0]))*Math.max(0,Math.min(b[3],building.bbox[3])-Math.max(b[1],building.bbox[1]));
+      if (o>overlap) { overlap=o; relief=roofReliefs[i]; }
+    }
     let roofCells=0;
     for (let i=0;i<usable.length;i++) { usable[i]&=inFootprint[i]; roofCells+=usable[i]; }
     if (!roofCells) {
@@ -317,7 +327,7 @@ export async function estimateSolar(viewport: Viewport, panels: PanelFeature[], 
     const area=usableCells*CELL*CELL;
     const centers=usableCells ? layout(frame,kept) : [];
     let capacity: number | null=null, energy: number | null=null, panelArea: number | null=null;
-    if (usableCells) results.available_roofs.features.push({type:'Feature',geometry:rectangles(frame,kept,toLonLat),properties:{buildingId:building.id,areaM2:Math.round(area*100)/100}});
+    if (usableCells) results.available_roofs.features.push({type:'Feature',geometry:rectangles(frame,kept,toLonLat),properties:{buildingId:building.id,areaM2:Math.round(area*100)/100,heightM:building.height,relief}});
     if (sky) {
       const casters: Caster[]=nearby[index].filter((item)=>item.height>building.height)
         .map((item)=>({rings:localRings.get(item)!,rise:item.height-building.height}));

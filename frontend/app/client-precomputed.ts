@@ -8,7 +8,7 @@ export type PrecomputedManifest = { version: number; zoom: number; model: string
 export type PanelFeature = Feature<Polygon | MultiPolygon, { confidence: number }>;
 export type RoofFeature = Feature<Polygon | MultiPolygon>;
 export type PrecomputedModel = { id: string; name: string };
-export type ModelKind = 'panel' | 'roof';
+export type ModelKind = 'panel' | 'roof' | 'relief';
 // Manifests and validated tile features fetched during this page session, shared by the map
 // previews and the analysis so a tile is downloaded once.
 export type TileStore = { manifests: Map<string, Promise<PrecomputedManifest>>; tiles: Map<string, Promise<RoofFeature[]>> };
@@ -123,7 +123,7 @@ async function loadTiles(kind: ModelKind, modelId: string, viewport: Viewport, t
   async function worker() {
     while (next<selected.length) {
       for (const feature of await tileFeatures(store, kind, modelId, manifest, selected[next++]))
-        if (kind === 'roof' || (feature as PanelFeature).properties.confidence >= threshold) features.push(feature);
+        if (kind !== 'panel' || (feature as PanelFeature).properties.confidence >= threshold) features.push(feature);
       if (++completed % 20 === 0 || completed === selected.length) progress(`사전 추론 결과 불러오는 중 (${completed}/${selected.length})`);
     }
   }
@@ -161,7 +161,7 @@ export async function loadRoofs(modelId: string, viewport: Viewport, progress: (
   return {roofs: result.features, manifest: result.manifest};
 }
 
-export async function loadAvailable(panelModel: string, roofModel: string, viewport: Viewport, threshold: number, progress: (s: string) => void, store = createTileStore()) {
+export async function loadAvailable(panelModel: string, roofModel: string, viewport: Viewport, threshold: number, progress: (s: string) => void, store = createTileStore(), reliefLayer?: string) {
   const [panelManifest, roofManifest] = await Promise.all([cachedManifest(store, 'panel', panelModel), cachedManifest(store, 'roof', roofModel)]);
   // Only processed tiles inside the viewport's tile range need a geometry test.
   const { x0, x1, y0, y1 } = tileRange(viewport);
@@ -179,6 +179,13 @@ export async function loadAvailable(panelModel: string, roofModel: string, viewp
     loadTiles('panel', panelModel, viewport, threshold, progress, panelManifest, selected, store),
     loadTiles('roof', roofModel, viewport, 0, progress, roofManifest, selected, store),
   ]);
-  return {panels: panel.features as PanelFeature[], roofs: roof.features, panelManifest, roofManifest,
+  // Where roofs appear in the photo, when a relief layer covers the analysed tiles.
+  let reliefBuildings: RoofFeature[] = [];
+  if (reliefLayer) {
+    const reliefManifest = await cachedManifest(store, 'relief', reliefLayer);
+    const covered = selected.filter((key) => Boolean(reliefManifest.tiles[key]));
+    reliefBuildings = (await loadTiles('relief', reliefLayer, viewport, 0, progress, reliefManifest, covered, store)).features;
+  }
+  return {panels: panel.features as PanelFeature[], roofs: roof.features, reliefBuildings, panelManifest, roofManifest,
           coverage: coverageGeometry(panelManifest, roofManifest, new Set(selected)), processed: selected.length, partial};
 }
