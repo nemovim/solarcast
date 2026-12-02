@@ -31,6 +31,11 @@ MIN_LEAN_PIXELS = 8      # shorter leans say little about direction
 # fits only measure tracing noise: they are not measured and do not vote.
 K_SEEN = 0.5
 VOTE_RADIUS = 200.0      # metres
+NEIGHBOR_FALLBACK_HEIGHT = 15.0     # tall base-footprint votes used to infer missed leans
+NEIGHBOR_FALLBACK_RADIUS = 300.0    # metres
+NEIGHBOR_FALLBACK_SIGMA = 120.0     # distance decay for neighbor consensus
+NEIGHBOR_FALLBACK_TOLERANCE = 0.15  # max |lean/h - cluster/h| within one flight strip
+NEIGHBOR_FALLBACK_MIN_WEIGHT = 0.6  # minimum consensus share to reject mosaic seamlines
 DEFAULT_HEIGHT = 15.0
 FLOOR_HEIGHT = 3.3
 
@@ -175,3 +180,42 @@ def lean_sign(axis, position, height, nadir):
     """+1 when the axis points away from the nadir (footprint is the base), else -1."""
     (nx, ny), _, _ = nadir
     return 1 if axis[0] * (position[0] - nx) + axis[1] * (position[1] - ny) >= 0 else -1
+
+
+def predict_base_lean(votes, centre, height):
+    """Estimate (east, north) lean in metres for an unmeasured base-footprint building.
+
+    `votes` holds signed (position, axis, iou, vote_height) measurements from nearby
+    guaranteed ground-base footprints (e.g. NGII). Using the dominant distance-weighted cluster
+    in normalized lean/height space handles mosaic seamlines without flipping signs. Returns
+    None when nearby buildings disagree or are too few.
+    """
+    near = []
+    for position, axis, iou, vote_height in votes:
+        if vote_height <= 0:
+            continue
+        dist = math.dist(position, centre)
+        if 1e-6 < dist <= NEIGHBOR_FALLBACK_RADIUS:
+            near.append((dist, axis[0] / vote_height, axis[1] / vote_height, iou))
+    near.sort()
+    near = near[:8]
+    if len(near) < 3:
+        return None
+    items = [(kx, ky, iou * math.exp(-(dist / NEIGHBOR_FALLBACK_SIGMA) ** 2)) for dist, kx, ky, iou in near]
+    total_w = sum(w for _, _, w in items)
+    if total_w <= 0:
+        return None
+    best_inliers, best_w = None, 0.0
+    for cx, cy, _ in items:
+        inliers = [item for item in items if math.hypot(item[0] - cx, item[1] - cy) <= NEIGHBOR_FALLBACK_TOLERANCE]
+        wsum = sum(item[2] for item in inliers)
+        if wsum > best_w:
+            best_w = wsum
+            best_inliers = inliers
+    if not best_inliers or len(best_inliers) < 3 or best_w / total_w < NEIGHBOR_FALLBACK_MIN_WEIGHT:
+        return None
+    kx = sum(w * x for x, _, w in best_inliers) / best_w
+    ky = sum(w * y for _, y, w in best_inliers) / best_w
+    if math.hypot(kx, ky) > K_MAX:
+        return None
+    return (kx * height, ky * height)

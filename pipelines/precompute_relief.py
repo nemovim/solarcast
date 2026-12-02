@@ -140,7 +140,12 @@ class ReliefLayer:
         return [(m['centre'], m['axis'], m['iou'], m['height']) for m in self.measured.values()
                 if m['iou'] >= relief.SWEEP_IOU and self.leaning(m)]
 
-    def decide(self, key, votes, latitude):
+    def base_votes(self):
+        return [(m['centre'], m['axis'], m['iou'], m['height']) for m in self.measured.values()
+                if m.get('baseOnly') and m['iou'] >= relief.SWEEP_IOU
+                and m['height'] >= relief.NEIGHBOR_FALLBACK_HEIGHT and self.leaning(m)]
+
+    def decide(self, key, votes, latitude, base_votes=None):
         """Image shift (east, north ground metres) of the roof from the footprint, and how."""
         m = self.measured[key]
         axis, iou, height, centre = m['axis'], m['iou'], m['height'], m['centre']
@@ -148,10 +153,16 @@ class ReliefLayer:
         if cell not in self.nadirs:
             self.nadirs[cell] = relief.fit_nadir(votes, centre)
         nadir = self.nadirs[cell]
-        tall = relief.measurable(height, Z19_PIXEL * math.cos(math.radians(latitude)))
+        ground = Z19_PIXEL * math.cos(math.radians(latitude))
+        tall = relief.measurable(height, ground)
         trusted = axis is not None and tall and (iou >= relief.SWEEP_IOU or (
             iou >= relief.WEAK_SWEEP_IOU and nadir is not None and relief.agrees(axis, centre, height, nadir)))
         if not trusted:
+            if m.get('baseOnly') and tall:
+                pool = self.base_votes() if base_votes is None else base_votes
+                predicted = relief.predict_base_lean(pool, centre, height)
+                if predicted is not None and math.hypot(*predicted) / ground >= relief.MIN_LEAN_PIXELS:
+                    return predicted, 'neighbor-predicted'
             return (0.0, 0.0), 'unshifted'
         if m.get('baseOnly') or nadir is None or relief.lean_sign(axis, centre, height, nadir) > 0:
             # Leaning away from the nadir (or guaranteed ground-base footprint such as NGII):
@@ -160,8 +171,8 @@ class ReliefLayer:
         # The fit runs from the footprint towards the nadir: it was traced on the roof.
         return (0.0, 0.0), 'roof-footprint'
 
-    def feature(self, key, geometry, properties, votes, latitude):
-        shift, method = self.decide(key, votes, latitude)
+    def feature(self, key, geometry, properties, votes, latitude, base_votes=None):
+        shift, method = self.decide(key, votes, latitude, base_votes=base_votes)
         ground = Z19_PIXEL * math.cos(math.radians(latitude))
         dx, dy = round(shift[0] / ground), round(-shift[1] / ground)
         centre = geometry.centroid
@@ -173,6 +184,53 @@ class ReliefLayer:
             'relief': [round(moved[0] - base[0], 9), round(moved[1] - base[1], 9)],
             'shiftPx': [dx, dy], 'shiftM': [round(dx * ground, 2), round(-dy * ground, 2)],
             'reliefMethod': method, 'iou': self.measured[key]['iou']}}
+
+
+def redecide_layer(target):
+    """Re-run Pass 2 on an existing relief layer using its saved buildings.json (CPU only)."""
+    target = Path(target)
+    manifest_path, measured_path = target/'manifest.json', target/'buildings.json'
+    if not manifest_path.is_file() or not measured_path.is_file():
+        raise FileNotFoundError(f'Existing relief manifest and buildings.json are required in {target}')
+    manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+    measured = json.loads(measured_path.read_text(encoding='utf-8'))
+    layer = ReliefLayer(None, None, measured)
+    votes = layer.votes()
+    base_votes = layer.base_votes()
+    changed_tiles = 0
+    changed_features = 0
+    for tile_id, entry in manifest['tiles'].items():
+        if entry.get('count', 0) == 0:
+            continue
+        tile_path = target/entry['file']
+        if not tile_path.is_file():
+            continue
+        x, y = (int(part) for part in tile_id.split('_'))
+        latitude = latitude_of(x, y)
+        data = json.loads(tile_path.read_text(encoding='utf-8'))
+        updated = []
+        tile_changed = False
+        for feat in data.get('features', []):
+            props = feat.get('properties') or {}
+            key = props.get('key')
+            if not key or key not in measured:
+                updated.append(feat)
+                continue
+            geometry = make_valid(transform(TO_3857, shape(feat['geometry'])))
+            recomputed = layer.feature(key, geometry, props, votes, latitude, base_votes=base_votes)
+            # Keep the original GeoJSON geometry coordinates untouched; only update relief properties.
+            new_feat = {'type': 'Feature', 'geometry': feat['geometry'], 'properties': recomputed['properties']}
+            if new_feat['properties'] != props:
+                tile_changed = True
+                changed_features += 1
+            updated.append(new_feat)
+        if tile_changed:
+            atomic_json(tile_path, {'type': 'FeatureCollection', 'features': updated})
+            changed_tiles += 1
+    if changed_tiles:
+        manifest['updated_at'] = datetime.now(timezone.utc).isoformat()
+        atomic_json(manifest_path, manifest)
+    return {'tiles': changed_tiles, 'features': changed_features}
 
 
 def tile_coordinates(args, parser):
@@ -199,6 +257,7 @@ def main():
     parser.add_argument('--buildings', type=Path, help='Local building footprints GeoJSON (e.g. data/buildings/ngii-buildings.geojson); VWorld LT_C_SPBD is used outside its bounds')
     parser.add_argument('--device', default='cuda:0')
     parser.add_argument('--workers', type=int, default=1, help='Worker processes measuring on the same GPU (default: 1)')
+    parser.add_argument('--redecide', action='store_true', help='Re-run Pass 2 decisions on existing tiles from buildings.json without GPU/SAM')
     parser.add_argument('--worker', type=worker_spec, help=argparse.SUPPRESS)
     parser.add_argument('--hard-exit-after-success', dest='hard_exit_after_success', action='store_true', default=True, help='Bypass native shutdown hooks after successful processing (default)')
     parser.add_argument('--normal-exit', dest='hard_exit_after_success', action='store_false', help='Use normal Python shutdown')
@@ -206,6 +265,10 @@ def main():
     for value, label in ((args.model, 'Model'), (args.name, 'Name')):
         if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]*', value):
             parser.error(f'{label} must use letters, numbers, dots, underscores or hyphens')
+    if args.redecide:
+        summary = redecide_layer(args.output/args.name)
+        print(f'Redecided {args.name}: updated {summary["features"]} building entries across {summary["tiles"]} tiles.', flush=True)
+        return None
     if args.bounds and args.tile_index:
         parser.error('Choose either --bounds or --tile-index')
     if args.workers < 1:
@@ -284,6 +347,7 @@ def main():
     # Pass 2: decide and save every pending tile whose buildings were all measured.
     layer = ReliefLayer(None, None, measured)
     votes = layer.votes()
+    base_votes = layer.base_votes()
     catalog_updated = False
     for index, (x, y) in enumerate(pending, 1):
         tile_id = f'{x}_{y}'
@@ -292,7 +356,7 @@ def main():
             features = json.loads((work/f'{tile_id}.json').read_text(encoding='utf-8'))
             candidates = [(building_key(f), make_valid(transform(TO_3857, shape(f['geometry']))), f) for f in features]
             result = {'type': 'FeatureCollection', 'features': [
-                layer.feature(building, geometry, feature.get('properties') or {}, votes, latitude)
+                layer.feature(building, geometry, feature.get('properties') or {}, votes, latitude, base_votes=base_votes)
                 for building, geometry, feature in candidates]}
         except Exception as exc:
             if tile_id not in failures:

@@ -164,9 +164,15 @@ def main():
         raise ValueError('VWORLD_KEY is required')
     target = args.output/(args.name or Path(name).stem)
     manifest_path = target/'manifest.json'
+    source = 'VWorld z19 and LT_C_SPBD'
+    if args.relief:
+        relief_manifest = json.loads((ROOT/'frontend/public/precomputed/relief'/args.relief/'manifest.json').read_text(encoding='utf-8'))
+        source = relief_manifest.get('source') or source
+    elif args.buildings:
+        source = f'VWorld z19 and {args.buildings.name}'
     manifest = {'version': 1, 'zoom': 19, 'kind': 'roof', 'model': args.name or Path(name).stem,
                 'model_sha256': model_hash(checkpoint), 'method': 'sam-vit-h-relief-v2' if args.relief else 'sam-vit-h-footprint-v1', 'relief': args.relief,
-                'source': 'VWorld z19 and LT_C_SPBD', 'imagery_observed_at': None, 'tiles': {}}
+                'source': source, 'imagery_observed_at': None, 'tiles': {}}
     if manifest_path.exists():
         current = json.loads(manifest_path.read_text(encoding='utf-8'))
         if any(current.get(k) != manifest[k] for k in ('version', 'zoom', 'kind', 'model_sha256', 'method', 'relief')):

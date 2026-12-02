@@ -12,7 +12,7 @@ from modules.imagery import relief
 from modules.imagery.tiles import tile_transform
 from pipelines.precompute import main as run_pipeline
 from pipelines.parallel import PartRecorder, block, merge_parts
-from pipelines.precompute_relief import ReliefLayer
+from pipelines.precompute_relief import ReliefLayer, redecide_layer
 from pipelines.precompute_roofs import ReliefRoofs
 
 
@@ -115,6 +115,59 @@ class ReliefTests(unittest.TestCase):
         self.assertEqual(roof[roof.index('--relief') + 1], 'vworld')
         self.assertEqual(roof[roof.index('--workers') + 1], '3')
         self.assertNotIn('--workers', run.call_args_list[0].args[0])   # panels run as before
+
+    def test_base_only_unmeasured_building_falls_back_to_neighbor_consensus(self):
+        measured = {
+            'target': {'centre': [0.0, 0.0], 'height': 60.0, 'iou': 0.0, 'axis': None, 'leanPx': 0.0, 'baseOnly': True},
+            'n1': {'centre': [40.0, 20.0], 'height': 50.0, 'iou': 0.9, 'axis': [0.0, -10.0], 'leanPx': 40.0, 'baseOnly': True},
+            'n2': {'centre': [-40.0, 30.0], 'height': 60.0, 'iou': 0.9, 'axis': [1.2, -12.0], 'leanPx': 48.0, 'baseOnly': True},
+            'n3': {'centre': [20.0, -50.0], 'height': 55.0, 'iou': 0.85, 'axis': [-1.1, -11.0], 'leanPx': 44.0, 'baseOnly': True},
+            # Outlier across a mosaic seamline farther away should not flip the closer consensus.
+            'seam': {'centre': [0.0, -180.0], 'height': 60.0, 'iou': 0.9, 'axis': [0.0, 20.0], 'leanPx': 80.0, 'baseOnly': True},
+        }
+        layer = ReliefLayer(None, None, measured)
+        shift, method = layer.decide('target', layer.votes(), 35.0, base_votes=layer.base_votes())
+        self.assertEqual(method, 'neighbor-predicted')
+        self.assertLess(abs(shift[0]), 2.0)
+        self.assertAlmostEqual(shift[1], -12.0, delta=1.0)
+        # Without baseOnly (e.g. VWorld footprints that may be traced on roofs), never guess.
+        measured['vworld'] = {'centre': [0.0, 0.0], 'height': 60.0, 'iou': 0.0, 'axis': None, 'leanPx': 0.0, 'baseOnly': False}
+        self.assertEqual(layer.decide('vworld', layer.votes(), 35.0, base_votes=layer.base_votes())[1], 'unshifted')
+
+    def test_redecide_layer_updates_existing_tiles_from_buildings_json(self):
+        x, y = 446793, 207630
+        affine = tile_transform(x, y)
+        to_wgs = Transformer.from_crs(3857, 4326, always_xy=True).transform
+        west, south = to_wgs(*(affine * (100, 140)))
+        east, north = to_wgs(*(affine * (160, 120)))
+        geom = mapping(box(west, south, east, north))
+        measured = {
+            'target': {'centre': [0.0, 0.0], 'height': 60.0, 'iou': 0.0, 'axis': None, 'leanPx': 0.0, 'baseOnly': True},
+            'n1': {'centre': [30.0, 10.0], 'height': 50.0, 'iou': 0.9, 'axis': [0.0, -10.0], 'leanPx': 40.0, 'baseOnly': True},
+            'n2': {'centre': [-30.0, 20.0], 'height': 60.0, 'iou': 0.9, 'axis': [0.0, -12.0], 'leanPx': 48.0, 'baseOnly': True},
+            'n3': {'centre': [10.0, -40.0], 'height': 55.0, 'iou': 0.9, 'axis': [0.0, -11.0], 'leanPx': 44.0, 'baseOnly': True},
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root/'tiles').mkdir()
+            (root/'manifest.json').write_text(json.dumps({
+                'version': 1, 'zoom': 19, 'kind': 'relief', 'model': 'relief-ngii',
+                'tiles': {f'{x}_{y}': {'file': f'tiles/{x}_{y}.geojson', 'count': 1, 'processed_at': '2026-01-01'}},
+            }), encoding='utf-8')
+            (root/'buildings.json').write_text(json.dumps(measured), encoding='utf-8')
+            (root/'tiles'/f'{x}_{y}.geojson').write_text(json.dumps({
+                'type': 'FeatureCollection',
+                'features': [{'type': 'Feature', 'geometry': geom, 'properties': {
+                    'key': 'target', 'heightM': 60.0, 'heightSource': 'floors',
+                    'relief': [0.0, 0.0], 'shiftPx': [0, 0], 'shiftM': [0.0, 0.0],
+                    'reliefMethod': 'unshifted', 'iou': 0.0,
+                }}],
+            }), encoding='utf-8')
+            summary = redecide_layer(root)
+            self.assertEqual(summary, {'tiles': 1, 'features': 1})
+            updated = json.loads((root/'tiles'/f'{x}_{y}.geojson').read_text(encoding='utf-8'))['features'][0]['properties']
+            self.assertEqual(updated['reliefMethod'], 'neighbor-predicted')
+            self.assertAlmostEqual(updated['shiftM'][1], -12.0, delta=0.5)
 
 
 if __name__ == '__main__':
