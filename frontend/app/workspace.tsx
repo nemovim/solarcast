@@ -9,6 +9,7 @@ import type { Feature, FeatureCollection, MultiPolygon, Polygon } from 'geojson'
 import { cachedManifest, coverageGeometry, createPreviewLoader, createTileStore, loadAvailable, readModels, type PanelFeature, type RoofFeature, type PrecomputedModel } from './client-precomputed';
 import { estimateSolar } from './client-solar';
 import { attachRelief, onRoofs, toFootprints, toPhoto, type ReliefProperties } from './client-relief';
+import { roofForDisplay } from './roof-display';
 
 export default function Workspace({ vworldEnabled }: { vworldEnabled: boolean }) {
   const [target, setTarget] = useState<MapPosition>(INITIAL_POSITION);
@@ -44,7 +45,8 @@ export default function Workspace({ vworldEnabled }: { vworldEnabled: boolean })
   const onFootprints = visibility.buildings;
   const placedPanels = useMemo(() => attachRelief(previewPanels.filter((panel)=>panel.properties.confidence >= panelThreshold), reliefBuildings), [previewPanels, reliefBuildings, panelThreshold]);
   const visiblePanels = useMemo(() => onRoofs({type:'FeatureCollection', features:onFootprints ? toFootprints(placedPanels) : placedPanels}, .15), [placedPanels, onFootprints]);
-  const visibleRoofs = useMemo(() => onRoofs({type:'FeatureCollection', features:onFootprints ? toFootprints(previewRoofs) : previewRoofs}, .05), [previewRoofs, onFootprints]);
+  const displayRoofs = useMemo(() => previewRoofs.map(roofForDisplay), [previewRoofs]);
+  const visibleRoofs = useMemo(() => onRoofs({type:'FeatureCollection', features:onFootprints ? toFootprints(displayRoofs) : displayRoofs}, .05), [displayRoofs, onFootprints]);
   const shownAnalysis = useMemo(() => analysis && {...analysis, available_roofs:onRoofs({type:'FeatureCollection', features:(f => onFootprints ? f : toPhoto(f))(analysis.available_roofs.features as Feature<Polygon | MultiPolygon, ReliefProperties>[])}, .1)}, [analysis, onFootprints]);
   const [resultSettings, setResultSettings] = useState<string | null>(null);
   const currentSettings = JSON.stringify({ viewport, panelThreshold, selectedModel, selectedRoofModel, reliefLayer });
@@ -223,7 +225,7 @@ export default function Workspace({ vworldEnabled }: { vworldEnabled: boolean })
                 {analysis && <div><h3>분석 구역 합계</h3>
                   <p>{analysis.totals.availableAreaM2 == null ? '설치 후보 미계산' : `설치 후보 ${analysis.totals.availableAreaM2.toLocaleString()}㎡`} · {analysis.totals.panelAreaM2 == null ? '음영 고려 배치 미계산' : `음영 고려 패널 면적 ${analysis.totals.panelAreaM2.toLocaleString()}㎡`} · {analysis.totals.capacityKw == null ? '용량 미계산' : `${analysis.totals.capacityKw.toLocaleString()} kW`} · {analysis.totals.annualEnergyKwh == null ? '발전량 미계산' : `${analysis.totals.annualEnergyKwh.toLocaleString()} kWh/년`}</p>
                   {(analysis.excluded.availableAreaM2 > 0 || analysis.excluded.annualEnergyKwh > 0) && <p>합계는 계산된 건물만 더한 값입니다. 미계산 건물 제외: 설치 후보 {analysis.excluded.availableAreaM2}개 · 패널 면적·용량·발전량 {analysis.excluded.annualEnergyKwh}개.</p>}
-                  <p>설치 후보는 음영 제외 전의 옥상 면적이며, 패널 면적은 연간 일사량 기준을 통과한 가상 배치의 면적입니다.</p>
+                  <p>설치 후보는 1×2m 패널을 한 장부터 배치한 면적입니다. 음영 고려 패널 면적에는 이 배치에서 연간 일사량 기준을 통과한 패널만 포함됩니다.</p>
                   <h3>건물별 분석 결과</h3>
                   {analysis.warnings.map((warning, index) => <p key={index}>{warning}</p>)}
                   {analysis.summaries.length === 0 ? <p>분석 대상 건물이 없습니다.</p> : analysis.summaries.map((building) => <p key={building.buildingId}>{building.name} · {building.availableAreaM2 == null ? '설치 후보 미계산' : `설치 후보 ${building.availableAreaM2.toLocaleString()}㎡`} · {building.panelAreaM2 == null ? '패널 면적 미계산' : `패널 ${building.panelAreaM2.toLocaleString()}㎡`} · {building.capacityKw == null ? '용량 미계산' : `${building.capacityKw.toLocaleString()} kW`} · {building.annualEnergyKwh == null ? '발전량 미계산' : `${building.annualEnergyKwh.toLocaleString()} kWh/년`}</p>)}

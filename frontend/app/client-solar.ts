@@ -39,6 +39,7 @@ function rings(geometry: PolygonFeature): number[][][] {
 const CELL=0.125, SETBACK=1;
 // 1 m x 2 m modules in rows 3 m apart, tried at 0.25 m x 0.75 m offsets (16 layouts), in cells.
 const MODULE_U=1/CELL, MODULE_V=2/CELL, ROW_PITCH=3/CELL, STEP_U=.25/CELL, STEP_V=.75/CELL;
+const MODULE_AREA=MODULE_U*MODULE_V*CELL*CELL;
 const PAD=Math.ceil(SETBACK/CELL)+1;
 
 // Building frame: (u, v) metres rotated so the longest wall points along +v.
@@ -88,48 +89,36 @@ function setback(f: Frame, mask: Uint8Array): Uint8Array {
   return out;
 }
 
-// Picks the module layout (rows of at least three modules) with the most modules among the grid
-// offsets. Returns module centers (u, v).
-function layout(f: Frame, usable: Uint8Array): number[][] {
-  const count=areaCounter(usable,f.w,f.h);
-  let best: number[][]=[];
+type ModuleRow = { column: number; row: number; count: number };
+
+// Picks the layout with the most modules across the grid offsets, including single modules.
+function layout(f: Frame, usable: Uint8Array): { rows: ModuleRow[]; count: number } {
+  let best: { rows: ModuleRow[]; count: number }={rows:[],count:0};
+  if (!usable.includes(1)) return best;
+  const countCells=areaCounter(usable,f.w,f.h);
   for (let py=0;py<ROW_PITCH;py+=STEP_V) for (let px=0;px<MODULE_U;px+=STEP_U) {
-    const current: number[][]=[];
+    const rows: ModuleRow[]=[];
+    let count=0;
     for (let j=py;j+MODULE_V<=f.h;j+=ROW_PITCH) {
-      let run: number[][]=[];
+      let run=0;
       for (let i=px;i<=f.w;i+=MODULE_U) {
-        if (i+MODULE_U<=f.w && count(i,j,i+MODULE_U,j+MODULE_V)===MODULE_U*MODULE_V) { run.push([f.u0+(i+MODULE_U/2)*CELL,f.v0+(j+MODULE_V/2)*CELL]); continue; }
-        if (run.length>=3) current.push(...run);
-        run=[];
+        if (i+MODULE_U<=f.w && countCells(i,j,i+MODULE_U,j+MODULE_V)===MODULE_U*MODULE_V) { run++; continue; }
+        if (run) { rows.push({column:i-run*MODULE_U,row:j,count:run}); count+=run; }
+        run=0;
       }
     }
-    if (current.length>best.length) best=current;
+    if (count>best.count) best={rows,count};
   }
   return best;
 }
 
-// Merges filled cells into rectangles (row runs extended downward) for display.
-function rectangles(f: Frame, mask: Uint8Array, toLonLat: (x: number, y: number)=>number[]): MultiPolygon {
-  const polygons: number[][][][]=[];
+function rowGeometry(f: Frame, rows: ModuleRow[], toLonLat: (x: number, y: number)=>number[]): MultiPolygon {
   const corner=(u: number, v: number) => { const [x,y]=fromFrame(f,u,v); return toLonLat(x,y); };
-  let open=new Map<number, [number, number]>(); // run start -> [run end, first row]
-  for (let j=0;j<=f.h;j++) {
-    const next=new Map<number, [number, number]>();
-    if (j<f.h) for (let i=0;i<f.w;) {
-      if (!mask[j*f.w+i]) { i++; continue; }
-      const start=i; while (i<f.w && mask[j*f.w+i]) i++;
-      const previous=open.get(start);
-      next.set(start,[i,previous && previous[0]===i ? previous[1] : j]);
-    }
-    for (const [start,[end,top]] of open) {
-      const continued=next.get(start);
-      if (continued && continued[0]===end && continued[1]===top) continue;
-      const u0=f.u0+start*CELL, u1=f.u0+end*CELL, v0=f.v0+top*CELL, v1=f.v0+j*CELL;
-      polygons.push([[corner(u0,v0),corner(u1,v0),corner(u1,v1),corner(u0,v1),corner(u0,v0)]]);
-    }
-    open=next;
-  }
-  return {type:'MultiPolygon',coordinates:polygons};
+  return {type:'MultiPolygon',coordinates:rows.map(({column,row,count}) => {
+    const u0=f.u0+column*CELL, u1=u0+count*MODULE_U*CELL;
+    const v0=f.v0+row*CELL, v1=v0+MODULE_V*CELL;
+    return [[corner(u0,v0),corner(u1,v0),corner(u1,v1),corner(u0,v1),corner(u0,v0)]];
+  })};
 }
 
 // Shading uses a horizon profile instead of per-hour shadow polygons. From a module center,
@@ -321,26 +310,27 @@ export async function estimateSolar(viewport: Viewport, panels: PanelFeature[], 
     }
     const existing=rasterize(frame,panelParts.filter((_,i)=>near(panelBounds[i])).map(toUV));
     for (let i=0;i<usable.length;i++) usable[i]&=1-existing[i];
-    const kept=setback(frame,usable);
-    let usableCells=0;
-    for (let i=0;i<kept.length;i++) usableCells+=kept[i];
-    const area=usableCells*CELL*CELL;
-    const centers=usableCells ? layout(frame,kept) : [];
+    const placement=layout(frame,setback(frame,usable));
+    const area=placement.count*MODULE_AREA;
     let capacity: number | null=null, energy: number | null=null, panelArea: number | null=null;
-    if (usableCells) results.available_roofs.features.push({type:'Feature',geometry:rectangles(frame,kept,toLonLat),properties:{buildingId:building.id,areaM2:Math.round(area*100)/100,heightM:building.height,relief}});
+    if (placement.count) results.available_roofs.features.push({type:'Feature',geometry:rowGeometry(frame,placement.rows,toLonLat),properties:{buildingId:building.id,areaM2:area,heightM:building.height,relief}});
     if (sky) {
       const casters: Caster[]=nearby[index].filter((item)=>item.height>building.height)
         .map((item)=>({rings:localRings.get(item)!,rise:item.height-building.height}));
       let moduleCount=0, irradiation=0;
-      for (const [u,v] of centers) {
-        const [x,y]=fromFrame(frame,u,v), annual=annualYield(sky,horizonProfile(x,y,casters));
-        if (annual/sky.global>=.7) { moduleCount++; irradiation+=annual; }
+      for (const {column,row,count} of placement.rows) {
+        const v=frame.v0+(row+MODULE_V/2)*CELL;
+        for (let i=0;i<count;i++) {
+          const u=frame.u0+(column+(i+.5)*MODULE_U)*CELL;
+          const [x,y]=fromFrame(frame,u,v), annual=annualYield(sky,horizonProfile(x,y,casters));
+          if (annual/sky.global>=.7) { moduleCount++; irradiation+=annual; }
+        }
       }
-      panelArea=moduleCount*2;
+      panelArea=moduleCount*MODULE_AREA;
       capacity=.4*moduleCount;
       energy=.4*.8*irradiation;
     }
-    const summary: Summary={ buildingId:building.id,name:building.name,availableAreaM2:Math.round(area*100)/100,panelAreaM2:panelArea,capacityKw:capacity===null?null:Math.round(capacity*100)/100,annualEnergyKwh:energy===null?null:Math.round(energy*10)/10,heightSource:building.source };
+    const summary: Summary={ buildingId:building.id,name:building.name,availableAreaM2:area,panelAreaM2:panelArea,capacityKw:capacity===null?null:Math.round(capacity*100)/100,annualEnergyKwh:energy===null?null:Math.round(energy*10)/10,heightSource:building.source };
     results.summaries.push(summary);
     results.buildings.features.push({...footprint,properties:summary});
     // Yield to the page about every 50 ms rather than per building (timers clamp to ~4 ms).
