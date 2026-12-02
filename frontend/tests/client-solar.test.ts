@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import type { Feature, Polygon } from 'geojson';
 import { annualYield, buildSky, estimateSolar, horizonProfile } from '../app/client-solar';
 import type { Viewport } from '../app/map-panel';
 import { worldCoordinate, worldPixel, extent } from '../app/client-imagery';
@@ -163,5 +164,48 @@ test('virtual modules are not placed over holes in the usable roof', async () =>
     const withHole=(await estimateSolar(viewport,[],[holed] as never,()=>{})).summaries[0];
     assert.ok(withHole.panelAreaM2! < full.panelAreaM2!);
     assert.ok(withHole.panelAreaM2! <= withHole.availableAreaM2!);
+  } finally { globalThis.fetch=realFetch; }
+});
+
+test('installation candidates count one or two modules and exclude strips too narrow for a module', async () => {
+  const lon=126.7885, lat=35.0218;
+  const dx=1/(111320*Math.cos(lat*Math.PI/180)), dy=1/110574;
+  const box=(x0:number,y0:number,x1:number,y1:number): Feature<Polygon> => ({type:'Feature',properties:{},geometry:{type:'Polygon',coordinates:[[
+    [lon+x0*dx,lat+y0*dy],[lon+x1*dx,lat+y0*dy],[lon+x1*dx,lat+y1*dy],[lon+x0*dx,lat+y1*dy],[lon+x0*dx,lat+y0*dy],
+  ]]}});
+  const building={...box(0,0,24,26),properties:{name:'건물',heightM:15,heightSource:'record'}};
+  const main=box(1,1,11,11);
+  // After the 1 m setback on both sides, the strip has area but is less than 1 m wide.
+  const strip=box(17,1,19.6,22);
+  const viewport: Viewport=[[lon-2*dx,lat+28*dy],[lon+26*dx,lat+28*dy],[lon+26*dx,lat-2*dy],[lon-2*dx,lat-2*dy]];
+  const realFetch=globalThis.fetch;
+  globalThis.fetch=async (input) => String(input).includes('/api/irradiance')
+    ? Response.json({monthly:Array(12).fill(100),diffuse:Array(12).fill(40)})
+    : Response.json({type:'FeatureCollection',features:[building]});
+  try {
+    const empty=await estimateSolar(viewport,[],[strip],()=>{});
+    assert.equal(empty.summaries[0].availableAreaM2,0);
+    assert.equal(empty.totals.availableAreaM2,0);
+    assert.equal(empty.totals.capacityKw,0);
+    assert.deepEqual(empty.available_roofs.features,[]);
+
+    for (const count of [1,2]) {
+      const result=await estimateSolar(viewport,[],[box(1,1,3.6+count,5.85)],()=>{});
+      assert.equal(result.totals.availableAreaM2,count*2);
+      assert.equal(result.totals.capacityKw,count*.4);
+      assert.equal(result.available_roofs.features[0]?.properties?.areaM2,count*2);
+    }
+
+    const mainOnly=await estimateSolar(viewport,[],[main],()=>{});
+    const mixed=await estimateSolar(viewport,[],[main,strip],()=>{});
+    const area=mixed.totals.availableAreaM2;
+    assert.ok(area!>0);
+    assert.equal(area,mixed.totals.panelAreaM2);
+    assert.equal(area,mainOnly.totals.availableAreaM2);
+    assert.deepEqual(mixed.available_roofs,mainOnly.available_roofs);
+    const feature=mixed.available_roofs.features[0];
+    assert.equal(feature.properties?.areaM2,area);
+    assert.equal(feature.geometry.type,'MultiPolygon');
+    assert.ok(feature.geometry.coordinates.every((row)=>row.length===1 && row[0].length===5));
   } finally { globalThis.fetch=realFetch; }
 });
