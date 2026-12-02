@@ -49,6 +49,10 @@ def building_height(properties):
     floors = positive(properties.get('gro_flo_co'))
     if floors:
         return min(1000.0, floors * FLOOR_HEIGHT), 'floors'
+    height_m = positive(properties.get('heightM'))
+    if height_m:
+        source = properties.get('heightSource')
+        return min(1000.0, height_m), source if source in ('record', 'floors', 'default') else 'record'
     return DEFAULT_HEIGHT, 'default'
 
 

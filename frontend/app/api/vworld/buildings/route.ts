@@ -1,12 +1,70 @@
+import { existsSync, readFileSync } from 'node:fs';
+import path from 'node:path';
+import type { MultiPolygon, Polygon, Position } from 'geojson';
 import { KOREA_BOUNDS, type BuildingCollection, type BuildingInfo } from '../../../vworld-map';
 
 const SIZE = 1000;
 const PAGES = 3;
+const MAX_FEATURES = SIZE * PAGES;
 const positive = (value: unknown) => {
   const n = typeof value === 'number' || typeof value === 'string' ? Number(value) : NaN;
   return Number.isFinite(n) && n > 0 ? n : null;
 };
 const text = (value: unknown) => typeof value === 'string' ? value.trim().slice(0, 120) : '';
+
+type BuildingFeature = BuildingCollection['features'][number];
+type Box = [number, number, number, number];
+type LocalDataset = { bounds: Box; items: { box: Box; feature: BuildingFeature }[] };
+
+function geometryBounds(geometry: Polygon | MultiPolygon): Box {
+  let w = Infinity, s = Infinity, e = -Infinity, n = -Infinity;
+  const scanRing = (ring: Position[]) => {
+    for (const [x, y] of ring) {
+      if (x < w) w = x;
+      if (x > e) e = x;
+      if (y < s) s = y;
+      if (y > n) n = y;
+    }
+  };
+  if (geometry.type === 'Polygon') {
+    for (const ring of geometry.coordinates) scanRing(ring);
+  } else {
+    for (const poly of geometry.coordinates) for (const ring of poly) scanRing(ring);
+  }
+  return [w, s, e, n];
+}
+
+let cachedLocal: LocalDataset | null | undefined;
+function getLocalBuildings(): LocalDataset | null {
+  if (cachedLocal !== undefined) return cachedLocal;
+  const candidates = [
+    path.resolve(process.cwd(), '../data/buildings/ngii-buildings.geojson'),
+    path.resolve(process.cwd(), 'data/buildings/ngii-buildings.geojson'),
+  ];
+  const file = candidates.find((candidate) => existsSync(candidate));
+  if (!file) { cachedLocal = null; return null; }
+  try {
+    const raw = JSON.parse(readFileSync(file, 'utf-8')) as BuildingCollection & { bounds?: Box };
+    if (raw.type !== 'FeatureCollection' || !Array.isArray(raw.features)) { cachedLocal = null; return null; }
+    let bw = Infinity, bs = Infinity, be = -Infinity, bn = -Infinity;
+    const items: LocalDataset['items'] = [];
+    for (const feature of raw.features) {
+      if (!feature?.geometry || !['Polygon', 'MultiPolygon'].includes(feature.geometry.type)) continue;
+      const box = geometryBounds(feature.geometry);
+      if (!Number.isFinite(box[0])) continue;
+      if (box[0] < bw) bw = box[0];
+      if (box[1] < bs) bs = box[1];
+      if (box[2] > be) be = box[2];
+      if (box[3] > bn) bn = box[3];
+      items.push({ box, feature });
+    }
+    const bounds: Box = Array.isArray(raw.bounds) && raw.bounds.length === 4 ? raw.bounds : [bw, bs, be, bn];
+    cachedLocal = items.length ? { bounds, items } : null;
+  } catch {
+    cachedLocal = null;
+  }
+  return cachedLocal;
+}
 
 export async function GET(request: Request) {
   const bbox = new URL(request.url).searchParams.get('bbox')?.split(',');
@@ -15,11 +73,32 @@ export async function GET(request: Request) {
   const [west, south, east, north] = KOREA_BOUNDS;
   if (w < west || s < south || e > east || n > north || e <= w || n <= s || e - w > 0.055 || n - s > 0.055) return Response.json({ error: 'invalid-bounds' }, { status: 400 });
 
-  const key = process.env.VWORLD_KEY?.trim();
-  if (!key) return Response.json({ error: 'vworld-not-configured' }, { status: 503 });
-  const domain = process.env.VWORLD_DOMAIN?.trim();
+  const local = getLocalBuildings();
+  const overlapsLocal = local !== null && e >= local.bounds[0] && w <= local.bounds[2] && n >= local.bounds[1] && s <= local.bounds[3];
+  const coveredByLocal = local !== null && w >= local.bounds[0] && s >= local.bounds[1] && e <= local.bounds[2] && n <= local.bounds[3];
+
   const features: BuildingCollection['features'] = [];
   let partial = false;
+
+  if (local && overlapsLocal) {
+    for (const item of local.items) {
+      const [iw, is, ie, in_] = item.box;
+      if (ie >= w && iw <= e && in_ >= s && is <= n) {
+        if (features.length >= MAX_FEATURES) { partial = true; break; }
+        features.push(item.feature);
+      }
+    }
+    if (coveredByLocal) {
+      return Response.json({ type: 'FeatureCollection', features, partial }, { headers: { 'Cache-Control': 'private, no-store' } });
+    }
+  }
+
+  const key = process.env.VWORLD_KEY?.trim();
+  if (!key) {
+    if (features.length) return Response.json({ type: 'FeatureCollection', features, partial }, { headers: { 'Cache-Control': 'private, no-store' } });
+    return Response.json({ error: 'vworld-not-configured' }, { status: 503 });
+  }
+  const domain = process.env.VWORLD_DOMAIN?.trim();
   try {
     const signal = AbortSignal.any([request.signal, AbortSignal.timeout(7000)]);
     for (let page = 1; page <= PAGES; page++) {
@@ -34,6 +113,11 @@ export async function GET(request: Request) {
       for (const feature of items.slice(0, SIZE)) {
         const geometry = feature?.geometry;
         if (!['Polygon', 'MultiPolygon'].includes(geometry?.type) || !Array.isArray(geometry.coordinates)) continue;
+        if (local && overlapsLocal) {
+          const [bw, bs, be, bn] = geometryBounds(geometry);
+          const cx = (bw + be) / 2, cy = (bs + bn) / 2;
+          if (cx >= local.bounds[0] && cx <= local.bounds[2] && cy >= local.bounds[1] && cy <= local.bounds[3]) continue;
+        }
         const p = feature.properties ?? {};
         const height = positive(p.heit ?? p.height);
         const floors = positive(p.gro_flo_co);
@@ -46,6 +130,7 @@ export async function GET(request: Request) {
     }
     return Response.json({ type: 'FeatureCollection', features, partial }, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch {
+    if (features.length) return Response.json({ type: 'FeatureCollection', features, partial }, { headers: { 'Cache-Control': 'private, no-store' } });
     return Response.json({ error: 'vworld-buildings-unavailable' }, { status: 502 });
   }
 }

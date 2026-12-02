@@ -152,6 +152,7 @@ export default function MapPanel({ target, onViewport, visibility, showCoverage,
       maplibregl.setWorkerUrl('/maplibre-gl-worker.mjs');
       const initial = pending.current;
       const activeMap = new maplibregl.Map({ container: container.current, style: mapStyle(vworldEnabled), center: [initial.lng, initial.lat], zoom: initial.zoom, minZoom: 5, maxZoom: 20, maxPitch: 65, renderWorldCopies: false });
+      activeMap.setVerticalFieldOfView(15);
       map = mapRef.current = activeMap;
       timeout = setTimeout(() => {
         if (!usingAerial) { unavailable(); return; }

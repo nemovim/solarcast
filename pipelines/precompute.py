@@ -17,6 +17,7 @@ def main():
     parser.add_argument('--tile-index', help='CSV with x,y tile coordinates')
     parser.add_argument('--bounds', type=int, nargs=4, metavar=('X_MIN', 'Y_MIN', 'X_MAX', 'Y_MAX'))
     parser.add_argument('--relief', metavar='LAYER', help='Relief layer name to build (or reuse) and segment roofs with')
+    parser.add_argument('--buildings', help='Local building footprints GeoJSON (e.g. data/buildings/ngii-buildings.geojson)')
     parser.add_argument('--device', default='cuda:0')
     parser.add_argument('--workers', type=int, default=1, help='Worker processes sharing the GPU for the relief layer and roofs (default: 1)')
     parser.add_argument('--hard-exit-after-success', dest='hard_exit_after_success', action='store_true', default=True, help='Bypass native shutdown hooks after successful GPU processing (default)')
@@ -37,6 +38,8 @@ def main():
     subprocess.run(panel, check=True)
     if args.workers > 1:
         common += ['--workers', str(args.workers)]
+    if args.buildings:
+        common += ['--buildings', args.buildings]
     roof = [sys.executable, '-m', 'pipelines.precompute_roofs', args.roof, *common]
     if args.relief:
         # Already processed relief tiles are skipped, so this only fills in missing ones.

@@ -23,6 +23,7 @@ import re
 import numpy as np
 from dotenv import load_dotenv
 from pyproj import Transformer
+from shapely import make_valid
 from shapely.geometry import box, mapping, shape
 from shapely.ops import transform
 
@@ -42,7 +43,8 @@ TO_WGS = Transformer.from_crs(3857, 4326, always_xy=True).transform
 
 def building_key(feature):
     """Identity of a footprint across overlapping tile requests."""
-    serial = str((feature.get('properties') or {}).get('bd_mgt_sn') or '')
+    props = feature.get('properties') or {}
+    serial = str(props.get('bd_mgt_sn') or props.get('ufid') or '')
     digest = hashlib.sha1(json.dumps(feature['geometry'], sort_keys=True).encode()).hexdigest()[:16]
     return f'{serial}:{digest}'
 
@@ -75,6 +77,8 @@ def reach_candidates(x, y, buildings, latitude):
     found = []
     for feature in buildings:
         geometry = transform(TO_3857, shape(feature['geometry']))
+        if not geometry.is_valid:
+            geometry = make_valid(geometry)
         if geometry.is_empty or not geometry.is_valid:
             raise ValueError('Invalid building geometry; tile was not marked complete')
         height, _ = relief.building_height(feature.get('properties') or {})
@@ -113,8 +117,9 @@ class ReliefLayer:
         scale = math.cos(math.radians(latitude))
         resolution = Z19_PIXEL * scale
         centre = [geometry.centroid.x * scale, geometry.centroid.y * scale]
+        base_only = properties.get('footprintOrigin') == 'base'
         if not relief.measurable(height, resolution):   # too low to lean visibly: no SAM run
-            self.measured[key] = {'centre': centre, 'height': height, 'iou': 0.0, 'axis': None, 'leanPx': 0.0, 'skipped': True}
+            self.measured[key] = {'centre': centre, 'height': height, 'iou': 0.0, 'axis': None, 'leanPx': 0.0, 'skipped': True, 'baseOnly': base_only}
             return
         mosaic, affine = building_mosaic(self.tile, geometry, relief.max_shift_pixels(height, resolution) + 40)
         found = self.model.measure_lean(mosaic, affine, geometry, height, latitude)
@@ -122,7 +127,8 @@ class ReliefLayer:
         self.measured[key] = {
             'centre': centre, 'height': height, 'iou': found['iou'],
             'axis': [lean[0] * resolution, -lean[1] * resolution] if lean else None,
-            'leanPx': round(math.hypot(*lean), 1) if lean else 0.0}
+            'leanPx': round(math.hypot(*lean), 1) if lean else 0.0,
+            'baseOnly': base_only}
 
     @staticmethod
     def leaning(m):
@@ -147,8 +153,9 @@ class ReliefLayer:
             iou >= relief.WEAK_SWEEP_IOU and nadir is not None and relief.agrees(axis, centre, height, nadir)))
         if not trusted:
             return (0.0, 0.0), 'unshifted'
-        if nadir is None or relief.lean_sign(axis, centre, height, nadir) > 0:
-            # Leaning away from the nadir: the footprint is the base, the roof is at the far end.
+        if m.get('baseOnly') or nadir is None or relief.lean_sign(axis, centre, height, nadir) > 0:
+            # Leaning away from the nadir (or guaranteed ground-base footprint such as NGII):
+            # the footprint is the base, the roof is at the far end.
             return tuple(axis), 'base-footprint'
         # The fit runs from the footprint towards the nadir: it was traced on the roof.
         return (0.0, 0.0), 'roof-footprint'
@@ -189,6 +196,7 @@ def main():
     parser.add_argument('--tile-index', type=Path, help='CSV with x,y columns (overrides the default Bitgaram area)')
     parser.add_argument('--bounds', type=int, nargs=4, metavar=('X_MIN','Y_MIN','X_MAX','Y_MAX'))
     parser.add_argument('--output', type=Path, default=ROOT/'frontend/public/precomputed/relief')
+    parser.add_argument('--buildings', type=Path, help='Local building footprints GeoJSON (e.g. data/buildings/ngii-buildings.geojson); VWorld LT_C_SPBD is used outside its bounds')
     parser.add_argument('--device', default='cuda:0')
     parser.add_argument('--workers', type=int, default=1, help='Worker processes measuring on the same GPU (default: 1)')
     parser.add_argument('--worker', type=worker_spec, help=argparse.SUPPRESS)
@@ -212,7 +220,7 @@ def main():
     manifest_path, measured_path = target/'manifest.json', target/'buildings.json'
     manifest = {'version': 1, 'zoom': 19, 'kind': 'relief', 'model': args.name, 'segmenter': checkpoint.stem,
                 'model_sha256': model_hash(checkpoint), 'method': METHOD,
-                'source': 'VWorld z19 and LT_C_SPBD', 'imagery_observed_at': None, 'tiles': {}}
+                'source': f'VWorld z19 and {args.buildings.name}' if args.buildings else 'VWorld z19 and LT_C_SPBD', 'imagery_observed_at': None, 'tiles': {}}
     # Buildings that can reach each pending tile, kept between the two passes (and processes).
     work = ROOT/'outputs/relief-work'/args.name
     if manifest_path.exists():
@@ -256,7 +264,7 @@ def main():
         for index, (x, y) in enumerate(mine, 1):
             try:
                 latitude = latitude_of(x, y)
-                candidates = reach_candidates(x, y, fetch_buildings(x, y, key=key, domain=domain, margin=1), latitude)
+                candidates = reach_candidates(x, y, fetch_buildings(x, y, key=key, domain=domain, margin=1, buildings_path=args.buildings), latitude)
                 for building, geometry, feature in candidates:
                     layer.measure(building, geometry, feature.get('properties') or {}, latitude)
                 atomic_json(work/f'{x}_{y}.json', [feature for _, _, feature in candidates])
@@ -282,7 +290,7 @@ def main():
         try:
             latitude = latitude_of(x, y)
             features = json.loads((work/f'{tile_id}.json').read_text(encoding='utf-8'))
-            candidates = [(building_key(f), transform(TO_3857, shape(f['geometry'])), f) for f in features]
+            candidates = [(building_key(f), make_valid(transform(TO_3857, shape(f['geometry']))), f) for f in features]
             result = {'type': 'FeatureCollection', 'features': [
                 layer.feature(building, geometry, feature.get('properties') or {}, votes, latitude)
                 for building, geometry, feature in candidates]}

@@ -125,6 +125,7 @@ def main():
     parser.add_argument('--tile-index', type=Path, help='CSV with x,y columns (overrides the default Bitgaram area)')
     parser.add_argument('--bounds', type=int, nargs=4, metavar=('X_MIN','Y_MIN','X_MAX','Y_MAX'))
     parser.add_argument('--output', type=Path, default=ROOT/'frontend/public/precomputed/roof')
+    parser.add_argument('--buildings', type=Path, help='Local building footprints GeoJSON (used when --relief is omitted)')
     parser.add_argument('--device', default='cuda:0')
     parser.add_argument('--relief', metavar='LAYER', help='Relief layer (frontend/public/precomputed/relief/LAYER) giving where each roof appears; roofs are saved with its shifts')
     parser.add_argument('--name', help='Output folder and display name (default: checkpoint name)')
@@ -215,7 +216,7 @@ def main():
                 buildings = located.buildings(x, y)
                 latitude = Transformer.from_crs(3857, 4326, always_xy=True).transform(*(tile_transform(x, y) * (128, 128)))[1]
                 result = located.tile_features(x, y, latitude)
-            elif buildings := fetch_buildings(x, y, key=key, domain=domain):
+            elif buildings := fetch_buildings(x, y, key=key, domain=domain, buildings_path=args.buildings):
                 xmin, ymin, xmax, ymax = mosaic_bounds(x, y, buildings)
                 mosaic = np.concatenate([np.concatenate([tile(tx, ty) for tx in range(xmin, xmax+1)], axis=1)
                                          for ty in range(ymin, ymax+1)], axis=0)
