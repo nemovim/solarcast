@@ -131,7 +131,7 @@ class ReliefTests(unittest.TestCase):
         self.assertLess(abs(shift[0]), 2.0)
         self.assertAlmostEqual(shift[1], -12.0, delta=1.0)
         # Without baseOnly (e.g. VWorld footprints that may be traced on roofs), never guess.
-        measured['vworld'] = {'centre': [0.0, 0.0], 'height': 60.0, 'iou': 0.0, 'axis': None, 'leanPx': 0.0, 'baseOnly': False}
+        layer.measured['vworld'] = {'centre': [0.0, 0.0], 'height': 60.0, 'iou': 0.0, 'axis': None, 'leanPx': 0.0, 'baseOnly': False}
         self.assertEqual(layer.decide('vworld', layer.votes(), 35.0, base_votes=layer.base_votes())[1], 'unshifted')
 
     def test_redecide_layer_updates_existing_tiles_from_buildings_json(self):
