@@ -1,11 +1,18 @@
 import type { Feature, FeatureCollection, Polygon } from 'geojson';
 import type { Map as MapLibreMap } from 'maplibre-gl';
 
+export const LAYER_COLORS = {
+  buildings: '#9cafac',
+  panels: '#397ee8',
+  roofs: '#dd9b42',
+  available: '#18b776',
+} as const;
+
 export const LAYERS = [
-  { id: 'buildings', name: '3D 건물', color: '#768b80' },
-  { id: 'panels', name: '기존 패널', color: '#65c4e4' },
-  { id: 'roofs', name: '탐지 옥상', color: '#dd9b42' },
-  { id: 'available', name: '설치 가능 영역', color: '#e8ec85' },
+  { id: 'buildings', name: '3D 건물' },
+  { id: 'panels', name: '기존 패널' },
+  { id: 'roofs', name: '탐지 옥상' },
+  { id: 'available', name: '설치 후보' },
 ] as const;
 
 type LayerId = (typeof LAYERS)[number]['id'];
@@ -49,11 +56,11 @@ export function syncDemoLayers(map: SceneMap, visibility: LayerVisibility) {
 export function registerDemoScene(map: SceneMap, visibility: LayerVisibility) {
   if (map.getLayer(layerKey('buildings'))) return;
   map.addSource(SOURCE, { type: 'geojson', data: demoScene });
-  for (const { id, color } of LAYERS) {
+  for (const { id } of LAYERS) {
     map.addLayer({
       id: layerKey(id), type: 'fill-extrusion', source: SOURCE, minzoom: 16.4,
       filter: ['==', ['get', 'kind'], id], layout: { visibility: visibility[id] ? 'visible' : 'none' },
-      paint: { 'fill-extrusion-color': color, 'fill-extrusion-base': ['get', 'baseM'], 'fill-extrusion-height': ['get', 'topM'] },
+      paint: { 'fill-extrusion-color': LAYER_COLORS[id], 'fill-extrusion-base': ['get', 'baseM'], 'fill-extrusion-height': ['get', 'topM'] },
     });
   }
 }

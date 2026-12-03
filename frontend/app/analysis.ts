@@ -8,6 +8,15 @@ export const INSTALLATION_COST_SOURCE = 'https://www.yeongjong.go.kr/main/conten
 export const estimateInstallationCost = (capacityKw: number | null): number | null =>
   capacityKw === null ? null : Math.round(capacityKw * 4_541_000 / 3);
 
+export const DEFAULT_ELECTRICITY_SAVINGS_RATE = 150;
+
+export function estimatePaybackYears(installationCost: number | null, annualEnergyKwh: number | null, savingsRate: number | null): number | null {
+  if (installationCost === null || annualEnergyKwh === null || savingsRate === null) return null;
+  if (installationCost <= 0 || annualEnergyKwh <= 0 || savingsRate <= 0) return null;
+  const years = installationCost / (annualEnergyKwh * savingsRate);
+  return Number.isFinite(years) && years > 0 ? years : null;
+}
+
 export type AnalysisResult = {
   buildings: FeatureCollection<Polygon | MultiPolygon, Summary>;
   existing_panels: FeatureCollection<Geometry>;

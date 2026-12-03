@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Feature, Polygon } from 'geojson';
 import { annualYield, buildSky, estimateSolar, horizonProfile } from '../app/client-solar';
-import { estimateInstallationCost } from '../app/analysis';
+import { estimateInstallationCost, estimatePaybackYears } from '../app/analysis';
 import type { Viewport } from '../app/map-panel';
 import { worldCoordinate, worldPixel, extent } from '../app/client-imagery';
 
@@ -155,6 +155,16 @@ test('installation cost scales from the published reference and preserves an unc
   assert.equal(estimateInstallationCost(3),4_541_000);
   assert.equal(estimateInstallationCost(0),0);
   assert.equal(estimateInstallationCost(null),null);
+});
+
+test('payback uses annual electricity savings and requires a positive estimate', () => {
+  assert.equal(estimatePaybackYears(4_500_000, 3_000, 150), 10);
+  assert.equal(estimatePaybackYears(4_500_000, 3_000, 300), 5);
+  assert.equal(estimatePaybackYears(4_500_000, 0, 150), null);
+  assert.equal(estimatePaybackYears(4_500_000, null, 150), null);
+  assert.equal(estimatePaybackYears(4_500_000, 3_000, 0), null);
+  assert.equal(estimatePaybackYears(4_500_000, 3_000, null), null);
+  assert.equal(estimatePaybackYears(0, 3_000, 150), null);
 });
 
 test('virtual modules are not placed over holes in the usable roof', async () => {

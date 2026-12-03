@@ -1,25 +1,33 @@
 import { Box, X } from 'lucide-react';
 import type { RefObject } from 'react';
-import { estimateInstallationCost, INSTALLATION_COST_SOURCE, type Summary } from './analysis';
-import { DEMO_BUILDING } from './demo-building';
+import { estimateInstallationCost, estimatePaybackYears, INSTALLATION_COST_SOURCE, type Summary } from './analysis';
+import { DEMO_BUILDING, LAYER_COLORS } from './demo-building';
 import type { BuildingInfo } from './vworld-map';
 
 const metricNumber = new Intl.NumberFormat('ko-KR');
-const heightLabels: Record<BuildingInfo['heightSource'], string> = {
-  record: '제공 높이', floors: '층수 기반 추정 높이', default: '표시용 높이',
-};
+const paybackNumber = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 1 });
 
-function Metric({ label, value, unit }: { label: string; value: number | null; unit: string }) {
-  return <div><dt>{label}</dt><dd>{value === null ? <small>미계산</small> : <>{metricNumber.format(value)} <small>{unit}</small></>}</dd></div>;
+function Metric({ label, value, unit, color, formatter = metricNumber }: {
+  label: string; value: number | null; unit: string; color?: string; formatter?: Intl.NumberFormat;
+}) {
+  return <div>
+    <dt>{color && <span className="metric-swatch" style={{ backgroundColor: color }} aria-hidden="true" />}{label}</dt>
+    <dd style={{ color }}>{value === null ? <small>미계산</small> : <>{formatter.format(value)} <small>{unit}</small></>}</dd>
+  </div>;
 }
 
-export default function BuildingPopup({ selection, summary, closeButton, onClose }: {
+export default function BuildingPopup({ selection, summary, savingsRate, onSavingsRateChange, closeButton, onClose }: {
   selection: BuildingInfo | 'demo';
   summary?: Summary;
+  savingsRate: number | null;
+  onSavingsRateChange: (rate: number | null) => void;
   closeButton: RefObject<HTMLButtonElement | null>;
   onClose: () => void;
 }) {
   const actual = selection === 'demo' ? null : selection;
+  const result = actual ? summary : DEMO_BUILDING;
+  const installationCost = estimateInstallationCost(result?.capacityKw ?? null);
+  const paybackYears = estimatePaybackYears(installationCost, result?.annualEnergyKwh ?? null, savingsRate);
   let note = '고정된 시연 데이터입니다.';
   if (summary) {
     note = summary.roofAreaM2 === null ? '옥상 탐지 결과가 없어 설치 가능성을 계산하지 못했어요.' : '선택한 분석 범위에 포함된 옥상 기준입니다.';
@@ -37,23 +45,26 @@ export default function BuildingPopup({ selection, summary, closeButton, onClose
         <button ref={closeButton} type="button" aria-label="건물 분석 결과 닫기" onClick={onClose}><X size={18} aria-hidden="true" /></button>
       </div>
       <p id="building-result-note">{note}</p>
-      {actual && actual.heightM > 0 && <dl className="building-metrics">
-        <Metric label={heightLabels[actual.heightSource]} value={Math.round(actual.heightM * 10) / 10} unit="m" />
-        {summary && <>
-          <Metric label="분석 옥상 면적" value={summary.roofAreaM2} unit="㎡" />
-          <Metric label="설치 후보 면적" value={summary.availableAreaM2} unit="㎡" />
-          <Metric label="음영 고려 패널 면적" value={summary.panelAreaM2} unit="㎡" />
-          <Metric label="설치 용량" value={summary.capacityKw} unit="kW" />
-          <Metric label="예상 설치비" value={estimateInstallationCost(summary.capacityKw)} unit="원" />
-          <Metric label="예상 연간 발전량" value={summary.annualEnergyKwh} unit="kWh/년" />
-        </>}
+      {result && <dl className="building-metrics">
+        {summary && <Metric label="탐지 옥상 면적" value={summary.roofAreaM2} unit="㎡" color={LAYER_COLORS.roofs} />}
+        <Metric label="설치 후보 면적" value={result.availableAreaM2} unit="㎡" color={LAYER_COLORS.available} />
+        {summary && <Metric label="일사량 기준 통과 면적" value={summary.panelAreaM2} unit="㎡" />}
+        <Metric label="설치 용량" value={result.capacityKw} unit="kW" />
+        <Metric label="예상 설치비" value={installationCost} unit="원" />
+        <Metric label="예상 연간 발전량" value={result.annualEnergyKwh} unit="kWh/년" />
+        <Metric label="예상 설치비 회수기간" value={paybackYears} unit="년" formatter={paybackNumber} />
       </dl>}
-      {!actual && <dl className="building-metrics">
-        <Metric label="설치 가능 면적" value={DEMO_BUILDING.availableAreaM2} unit="㎡" />
-        <Metric label="설치 용량" value={DEMO_BUILDING.capacityKw} unit="kW" />
-        <Metric label="예상 연간 발전량" value={DEMO_BUILDING.annualEnergyKwh} unit="kWh/년" />
-      </dl>}
-      {summary?.capacityKw != null && <p className="building-cost-note"><a href={INSTALLATION_COST_SOURCE} target="_blank" rel="noreferrer">2026 주택지원 3kW 사업비 상한</a> 환산값 · 보조금 차감 전</p>}
+      {installationCost !== null && installationCost > 0 && <>
+        <label className="payback-rate">
+          <span>전기요금 절감 단가</span>
+          <span><input type="number" value={savingsRate ?? ''} min="0" step="any" aria-describedby="payback-assumptions" onChange={(event) => {
+            const rate = event.currentTarget.valueAsNumber;
+            onSavingsRateChange(Number.isFinite(rate) ? rate : null);
+          }} /> 원/kWh</span>
+        </label>
+        <p id="payback-assumptions" className="building-cost-note">발전량 전량 자가소비 가정 · 보조금 및 유지비 미반영</p>
+        <p className="building-cost-note">설치비는 <a href={INSTALLATION_COST_SOURCE} target="_blank" rel="noreferrer">2026 주택지원 3kW 사업비 상한</a> 기준으로 환산</p>
+      </>}
     </section>
   );
 }

@@ -3,9 +3,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { Box, Compass, Crosshair, Globe2, LocateFixed, Minus, Navigation2, Plus } from 'lucide-react';
 import type { GeoJSONSource, Map as MapLibreMap, StyleSpecification } from 'maplibre-gl';
-import { DEMO_BUILDING, hitDemoBuilding, registerDemoScene, syncDemoLayers, type LayerVisibility } from './demo-building';
+import { DEMO_BUILDING, hitDemoBuilding, LAYER_COLORS, registerDemoScene, syncDemoLayers, type LayerVisibility } from './demo-building';
 import { BUILDING_LAYER, BUILDING_SOURCE, BUILDING_ZOOM, EMPTY_BUILDINGS, KOREA_BOUNDS, type BuildingCollection, type BuildingInfo } from './vworld-map';
-import type { AnalysisResult } from './analysis';
+import { DEFAULT_ELECTRICITY_SAVINGS_RATE, type AnalysisResult } from './analysis';
 import BuildingPopup from './building-popup';
 import type { FeatureCollection, MultiPolygon, Polygon } from 'geojson';
 
@@ -78,7 +78,7 @@ export default function MapPanel({ target, onViewport, visibility, showCoverage,
       // Keep analyzed footprints selectable on both the 3D layer and the flat base map.
       activeMap.addLayer({ id: ANALYSIS_BUILDINGS, source: ANALYSIS_BUILDINGS, type: 'fill', paint: { 'fill-opacity': 0 } });
     }
-    for (const [name, color] of [['available_roofs', '#18b776'], ['detected_roofs', '#dd9b42'], ['existing_panels', '#397ee8']] as const) {
+    for (const [name, color] of [['available_roofs', LAYER_COLORS.available], ['detected_roofs', LAYER_COLORS.roofs], ['existing_panels', LAYER_COLORS.panels]] as const) {
       const id = `analysis-${name}`;
       const data = name === 'existing_panels' ? panelsRef.current : name === 'detected_roofs' ? roofsRef.current : result?.[name] ?? { type: 'FeatureCollection' as const, features: [] };
       const source = activeMap.getSource<GeoJSONSource>(id);
@@ -102,6 +102,7 @@ export default function MapPanel({ target, onViewport, visibility, showCoverage,
   const [bearing, setBearing] = useState(0);
   const [buildingCount, setBuildingCount] = useState(0);
   const [selection, setSelection] = useState<'demo' | BuildingInfo | null>(null);
+  const [savingsRate, setSavingsRate] = useState<number | null>(DEFAULT_ELECTRICITY_SAVINGS_RATE);
   const [buildingStatus, setBuildingStatus] = useState<'zoom' | 'loading' | 'empty' | 'ready' | 'partial' | 'error'>('zoom');
   const popupOpen = selection !== null;
   const fromDemo = useRef(true);
@@ -196,7 +197,7 @@ export default function MapPanel({ target, onViewport, visibility, showCoverage,
           activeMap.addSource(BUILDING_SOURCE, { type: 'geojson', data: EMPTY_BUILDINGS, attribution: '© VWorld' });
           activeMap.addLayer({ id: BUILDING_LAYER, type: 'fill-extrusion', source: BUILDING_SOURCE, minzoom: BUILDING_ZOOM,
             layout: { visibility: realBuildingMode.current ? 'visible' : 'none' },
-            paint: { 'fill-extrusion-color': '#9cafac', 'fill-extrusion-height': ['get', 'heightM'], 'fill-extrusion-opacity': 0.86 },
+            paint: { 'fill-extrusion-color': LAYER_COLORS.buildings, 'fill-extrusion-height': ['get', 'heightM'], 'fill-extrusion-opacity': 0.86 },
           });
         }
         activeMap.addSource('precomputed-coverage', { type: 'geojson', data: coverageRef.current });
@@ -318,7 +319,7 @@ export default function MapPanel({ target, onViewport, visibility, showCoverage,
   const buildingResult = selectedId ? analysis?.summaries.find((building) => building.buildingId === selectedId) : undefined;
   const buildingStatusText = {
     zoom: '더 확대하면 실제 건물을 볼 수 있어요.', loading: '브이월드 건물을 불러오는 중…',
-    empty: '이 범위에는 표시할 건물이 없어요.', ready: `건물 ${demoNumber.format(buildingCount)}개 불러옴 · ${tilted ? '건물을 눌러 보세요' : '3D 보기로 높이를 확인하세요'}`,
+    empty: '이 범위에는 표시할 건물이 없어요.', ready: `건물 ${demoNumber.format(buildingCount)}개 불러옴 · 건물을 눌러 보세요.`,
     partial: `건물 ${demoNumber.format(buildingCount)}개 불러옴 · 더 확대해 주세요`, error: '건물을 불러오지 못했어요. 지도를 이동해 다시 조회해 주세요.',
   }[buildingStatus];
 
@@ -364,7 +365,7 @@ export default function MapPanel({ target, onViewport, visibility, showCoverage,
         </div>
       )}
       {!popupOpen && <div className="map-caption absolute left-4 bottom-5" role="status"><Crosshair size={15} aria-hidden="true" /> {viewingDemo ? '시연 건물을 누르면 결과가 열려요' : analysis ? '분석한 건물을 눌러 결과를 확인하세요.' : !vworldEnabled ? '브이월드 미연결 · 기본 지도' : !visibility.buildings ? '3D 건물 레이어가 꺼져 있어요.' : buildingStatusText}</div>}
-      {selection && <BuildingPopup selection={selection} summary={buildingResult} closeButton={closeButton} onClose={closePopup} />}
+      {selection && <BuildingPopup selection={selection} summary={buildingResult} savingsRate={savingsRate} onSavingsRateChange={setSavingsRate} closeButton={closeButton} onClose={closePopup} />}
     </div>
   );
 }
