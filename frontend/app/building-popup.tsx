@@ -48,7 +48,7 @@ export default function BuildingPopup({ selection, summary, savingsRate, onSavin
       {result && <dl className="building-metrics">
         {summary && <Metric label="탐지 옥상 면적" value={summary.roofAreaM2} unit="㎡" color={LAYER_COLORS.roofs} />}
         <Metric label="설치 후보 면적" value={result.availableAreaM2} unit="㎡" color={LAYER_COLORS.available} />
-        {summary && <Metric label="일사량 기준 통과 면적" value={summary.panelAreaM2} unit="㎡" />}
+        <Metric label="음영 고려 패널 면적" value={result.panelAreaM2} unit="㎡" color={LAYER_COLORS.qualified} />
         <Metric label="설치 용량" value={result.capacityKw} unit="kW" />
         <Metric label="예상 설치비" value={installationCost} unit="원" />
         <Metric label="예상 연간 발전량" value={result.annualEnergyKwh} unit="kWh/년" />
@@ -56,13 +56,13 @@ export default function BuildingPopup({ selection, summary, savingsRate, onSavin
       </dl>}
       {installationCost !== null && installationCost > 0 && <>
         <label className="payback-rate">
-          <span>전기요금 절감 단가</span>
+          <span>1kWh당 전기요금 절감액</span>
           <span><input type="number" value={savingsRate ?? ''} min="0" step="any" aria-describedby="payback-assumptions" onChange={(event) => {
             const rate = event.currentTarget.valueAsNumber;
             onSavingsRateChange(Number.isFinite(rate) ? rate : null);
           }} /> 원/kWh</span>
         </label>
-        <p id="payback-assumptions" className="building-cost-note">발전량 전량 자가소비 가정 · 보조금 및 유지비 미반영</p>
+        <p id="payback-assumptions" className="building-cost-note">태양광 전기를 직접 써서 아끼는 금액입니다. 발전량 전량 자가소비 가정 · 보조금 및 유지비 미반영</p>
         <p className="building-cost-note">설치비는 <a href={INSTALLATION_COST_SOURCE} target="_blank" rel="noreferrer">2026 주택지원 3kW 사업비 상한</a> 기준으로 환산</p>
       </>}
     </section>

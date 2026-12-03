@@ -9,6 +9,7 @@ export const estimateInstallationCost = (capacityKw: number | null): number | nu
   capacityKw === null ? null : Math.round(capacityKw * 4_541_000 / 3);
 
 export const DEFAULT_ELECTRICITY_SAVINGS_RATE = 150;
+export const MIN_UNSHADED_IRRADIATION_RATIO = 0.7;
 
 export function estimatePaybackYears(installationCost: number | null, annualEnergyKwh: number | null, savingsRate: number | null): number | null {
   if (installationCost === null || annualEnergyKwh === null || savingsRate === null) return null;
@@ -20,7 +21,8 @@ export function estimatePaybackYears(installationCost: number | null, annualEner
 export type AnalysisResult = {
   buildings: FeatureCollection<Polygon | MultiPolygon, Summary>;
   existing_panels: FeatureCollection<Geometry>;
-  available_roofs: FeatureCollection<Geometry>;
+  available_roofs: FeatureCollection<Polygon | MultiPolygon>;
+  qualified_panels: FeatureCollection<Polygon | MultiPolygon>;
   summaries: Summary[];
   warnings: string[];
   totals: { availableAreaM2: number | null; panelAreaM2: number | null; capacityKw: number | null; annualEnergyKwh: number | null };

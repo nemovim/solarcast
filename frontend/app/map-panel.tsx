@@ -35,12 +35,19 @@ const mapStyle = (vworld: boolean): StyleSpecification => ({
 });
 
 const demoNumber = new Intl.NumberFormat('ko-KR');
-const HIDDEN_DEMO: LayerVisibility = { buildings: false, panels: false, roofs: false, available: false };
+const HIDDEN_DEMO: LayerVisibility = { buildings: false, panels: false, roofs: false, available: false, qualified: false };
 const ANALYSIS_BUILDINGS = 'analysis-building-footprints';
-const ANALYSIS_INSTALLATIONS = 'analysis-available_roofs';
+const OVERLAY_IDS = {
+  roofs: 'analysis-detected_roofs',
+  available: 'analysis-available_roofs',
+  qualified: 'analysis-qualified_panels',
+  panels: 'analysis-existing_panels',
+} as const;
+const OVERLAYS = ['roofs', 'available', 'qualified', 'panels'] as const;
+const SELECTABLE_LAYERS = [BUILDING_LAYER, ANALYSIS_BUILDINGS, ...[OVERLAY_IDS.available, OVERLAY_IDS.qualified].flatMap((id) => [id, `${id}-3d`])];
 
 function buildingAt(map: MapLibreMap, point: [number, number], analysis: AnalysisResult | null): BuildingInfo | null {
-  const layers = [BUILDING_LAYER, ANALYSIS_BUILDINGS, ANALYSIS_INSTALLATIONS, `${ANALYSIS_INSTALLATIONS}-3d`].filter((id) => map.getLayer(id));
+  const layers = SELECTABLE_LAYERS.filter((id) => map.getLayer(id));
   if (!layers.length) return null;
   const hits = map.queryRenderedFeatures(point, { layers });
   const properties = (hits.find((hit) => hit.layer.id === BUILDING_LAYER) ?? hits[0])?.properties;
@@ -78,16 +85,21 @@ export default function MapPanel({ target, onViewport, visibility, showCoverage,
       // Keep analyzed footprints selectable on both the 3D layer and the flat base map.
       activeMap.addLayer({ id: ANALYSIS_BUILDINGS, source: ANALYSIS_BUILDINGS, type: 'fill', paint: { 'fill-opacity': 0 } });
     }
-    for (const [name, color] of [['available_roofs', LAYER_COLORS.available], ['detected_roofs', LAYER_COLORS.roofs], ['existing_panels', LAYER_COLORS.panels]] as const) {
-      const id = `analysis-${name}`;
-      const data = name === 'existing_panels' ? panelsRef.current : name === 'detected_roofs' ? roofsRef.current : result?.[name] ?? { type: 'FeatureCollection' as const, features: [] };
+    const overlays = {
+      roofs: roofsRef.current,
+      available: result?.available_roofs ?? EMPTY_BUILDINGS,
+      qualified: result?.qualified_panels ?? EMPTY_BUILDINGS,
+      panels: panelsRef.current,
+    };
+    for (const overlay of OVERLAYS) {
+      const id = OVERLAY_IDS[overlay], color = LAYER_COLORS[overlay], data = overlays[overlay];
       const source = activeMap.getSource<GeoJSONSource>(id);
       if (source) source.setData(data);
       else {
         // Flat on the photo in 2D; with 3D buildings, raised onto the roof heights (baseM/topM).
         const raised = raisedRef.current;
         activeMap.addSource(id, { type: 'geojson', data });
-        activeMap.addLayer({ id, source: id, type: 'fill', layout: { visibility: raised ? 'none' : 'visible' }, paint: { 'fill-color': color, 'fill-opacity': 0.65 } });
+        activeMap.addLayer({ id, source: id, type: 'fill', layout: { visibility: raised ? 'none' : 'visible' }, paint: { 'fill-color': color, 'fill-opacity': overlay === 'qualified' ? 0.85 : 0.65 } });
         activeMap.addLayer({ id: `${id}-3d`, source: id, type: 'fill-extrusion', layout: { visibility: raised ? 'visible' : 'none' },
           paint: { 'fill-extrusion-color': color, 'fill-extrusion-opacity': 0.9, 'fill-extrusion-base': ['coalesce', ['get', 'baseM'], 0], 'fill-extrusion-height': ['coalesce', ['get', 'topM'], 0.3] } });
       }
@@ -252,10 +264,10 @@ export default function MapPanel({ target, onViewport, visibility, showCoverage,
   }, [showCoverage]);
 
   useEffect(() => {
-    mapRef.current?.getSource<GeoJSONSource>('analysis-existing_panels')?.setData(panels);
+    mapRef.current?.getSource<GeoJSONSource>(OVERLAY_IDS.panels)?.setData(panels);
   }, [panels]);
   useEffect(() => {
-    mapRef.current?.getSource<GeoJSONSource>('analysis-detected_roofs')?.setData(roofs);
+    mapRef.current?.getSource<GeoJSONSource>(OVERLAY_IDS.roofs)?.setData(roofs);
   }, [roofs]);
 
   useEffect(() => {
@@ -279,8 +291,8 @@ export default function MapPanel({ target, onViewport, visibility, showCoverage,
       syncDemoLayers(map, viewingDemo ? visibility : HIDDEN_DEMO);
       if (map.getLayer(BUILDING_LAYER)) map.setLayoutProperty(BUILDING_LAYER, 'visibility', realBuildingMode.current ? 'visible' : 'none');
       if (map.getLayer(ANALYSIS_BUILDINGS)) map.setLayoutProperty(ANALYSIS_BUILDINGS, 'visibility', viewingDemo ? 'none' : 'visible');
-      for (const [id, shown] of [[ANALYSIS_INSTALLATIONS, visibility.available], ['analysis-detected_roofs', visibility.roofs], ['analysis-existing_panels', visibility.panels]] as const) {
-        const visible = shown && !viewingDemo;
+      for (const overlay of OVERLAYS) {
+        const id = OVERLAY_IDS[overlay], visible = visibility[overlay] && !viewingDemo;
         if (map.getLayer(id)) map.setLayoutProperty(id, 'visibility', visible && !visibility.buildings ? 'visible' : 'none');
         if (map.getLayer(`${id}-3d`)) map.setLayoutProperty(`${id}-3d`, 'visibility', visible && visibility.buildings ? 'visible' : 'none');
       }

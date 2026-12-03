@@ -6,6 +6,7 @@ export const LAYER_COLORS = {
   panels: '#397ee8',
   roofs: '#dd9b42',
   available: '#18b776',
+  qualified: '#c5a3ff',
 } as const;
 
 export const LAYERS = [
@@ -13,16 +14,17 @@ export const LAYERS = [
   { id: 'panels', name: '기존 패널' },
   { id: 'roofs', name: '탐지 옥상' },
   { id: 'available', name: '설치 후보' },
+  { id: 'qualified', name: '음영 고려 패널' },
 ] as const;
 
 type LayerId = (typeof LAYERS)[number]['id'];
 export type LayerVisibility = Record<LayerId, boolean>;
-export const DEFAULT_LAYERS: LayerVisibility = { buildings: true, panels: true, roofs: true, available: true };
+export const DEFAULT_LAYERS: LayerVisibility = { buildings: true, panels: true, roofs: true, available: true, qualified: true };
 type SceneMap = MapLibreMap;
 
 export const DEMO_BUILDING = {
   id: 'solarcast-demo-01', name: '가상 건물 01', longitude: 126.97795, latitude: 37.56632,
-  heightM: 31, availableAreaM2: 284, capacityKw: 48, annualEnergyKwh: 58920,
+  heightM: 31, availableAreaM2: 284, panelAreaM2: 240, capacityKw: 48, annualEnergyKwh: 58920,
 };
 
 const SOURCE = 'solarcast-demo';
@@ -33,8 +35,9 @@ function rectangle(kind: LayerId, west: number, south: number, east: number, nor
   const { longitude, latitude, heightM, id } = DEMO_BUILDING;
   const coords = [[west, south], [east, south], [east, north], [west, north], [west, south]]
     .map(([x, y]) => [longitude + x * 0.0000113, latitude + y * 0.000009]);
+  const lift = kind === 'qualified' ? 0.5 : 0.12;
   return {
-    type: 'Feature', properties: { kind, buildingId: id, baseM: kind === 'buildings' ? 0 : heightM + 0.12, topM: kind === 'buildings' ? heightM : heightM + 0.48 },
+    type: 'Feature', properties: { kind, buildingId: id, baseM: kind === 'buildings' ? 0 : heightM + lift, topM: kind === 'buildings' ? heightM : heightM + lift + 0.36 },
     geometry: { type: 'Polygon', coordinates: [coords] },
   };
 }
@@ -45,6 +48,7 @@ const demoScene: FeatureCollection<Polygon> = {
     rectangle('panels', -39, -21, -29, -4),
     rectangle('panels', -26, -21, -16, -4),
     rectangle('available', -3, -20, 37, 17),
+    rectangle('qualified', 1, -16, 25, -6),
   ],
 };
 

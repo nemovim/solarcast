@@ -4,16 +4,17 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties }
 import { ArrowDownRight, ArrowUpRight, CircleHelp, Layers3, MapPin, ScanLine, Sun, SunDim } from 'lucide-react';
 import MapPanel, { INITIAL_POSITION, PLACES, type MapPosition, type Viewport } from './map-panel';
 import { DEFAULT_LAYERS, LAYER_COLORS, LAYERS } from './demo-building';
-import type { AnalysisResult } from './analysis';
-import type { Feature, FeatureCollection, MultiPolygon, Polygon } from 'geojson';
+import { MIN_UNSHADED_IRRADIATION_RATIO, type AnalysisResult } from './analysis';
+import type { FeatureCollection, Polygon } from 'geojson';
 import { cachedManifest, coverageGeometry, createPreviewLoader, createTileStore, loadAvailable, readModels, type PanelFeature, type RoofFeature, type PrecomputedModel } from './client-precomputed';
 import { estimateSolar } from './client-solar';
-import { attachRelief, onRoofs, toFootprints, toPhoto, type ReliefProperties } from './client-relief';
+import { attachRelief, onRoofs, toFootprints, toPhoto } from './client-relief';
 import { roofForDisplay } from './roof-display';
 
 const EMPTY_COVERAGE: FeatureCollection<Polygon> = { type: 'FeatureCollection', features: [] };
 type ModelCoverage = { panelId: string; roofId: string; geometry: FeatureCollection<Polygon>; relief?: string | null };
 const metric = (value: number | null, unit: string) => value === null ? '미계산' : `${value.toLocaleString('ko-KR')} ${unit}`;
+const sunlightThreshold = MIN_UNSHADED_IRRADIATION_RATIO.toLocaleString('ko-KR', { style: 'percent' });
 
 export default function Workspace({ vworldEnabled }: { vworldEnabled: boolean }) {
   const [target, setTarget] = useState<MapPosition>(INITIAL_POSITION);
@@ -53,7 +54,16 @@ export default function Workspace({ vworldEnabled }: { vworldEnabled: boolean })
   const visiblePanels = useMemo(() => onRoofs({type:'FeatureCollection', features:onFootprints ? toFootprints(placedPanels) : placedPanels}, .15), [placedPanels, onFootprints]);
   const displayRoofs = useMemo(() => previewRoofs.map(roofForDisplay), [previewRoofs]);
   const visibleRoofs = useMemo(() => onRoofs({type:'FeatureCollection', features:onFootprints ? toFootprints(displayRoofs) : displayRoofs}, .05), [displayRoofs, onFootprints]);
-  const shownAnalysis = useMemo(() => analysis && {...analysis, available_roofs:onRoofs({type:'FeatureCollection', features:(f => onFootprints ? f : toPhoto(f))(analysis.available_roofs.features as Feature<Polygon | MultiPolygon, ReliefProperties>[])}, .1)}, [analysis, onFootprints]);
+  const shownAnalysis = useMemo(() => {
+    if (!analysis) return null;
+    const align = (areas: AnalysisResult['available_roofs'], lift: number) =>
+      onRoofs(onFootprints ? areas : { ...areas, features: toPhoto(areas.features) }, lift);
+    return {
+      ...analysis,
+      available_roofs: align(analysis.available_roofs, .1),
+      qualified_panels: align(analysis.qualified_panels, .4),
+    };
+  }, [analysis, onFootprints]);
   const [resultSettings, setResultSettings] = useState<string | null>(null);
   const analysisSettings = { viewport, panelThreshold, selectedModel, selectedRoofModel };
   const currentSettings = JSON.stringify({ ...analysisSettings, reliefLayer });
@@ -232,15 +242,15 @@ export default function Workspace({ vworldEnabled }: { vworldEnabled: boolean })
                 <p role="status" className="notice-active">{notice}</p>
                 {analysis && resultSettings !== currentSettings && <p>설치 후보와 발전량은 이전 화면 범위와 설정을 기준으로 합니다. 현재 설정을 적용하려면 다시 분석해 주세요.</p>}
                 {analysis && <div><h3>분석 구역 합계</h3>
-                  <p><span style={{ color: LAYER_COLORS.available }}>설치 후보 {metric(analysis.totals.availableAreaM2, '㎡')}</span> · 일사량 기준 통과 면적 {metric(analysis.totals.panelAreaM2, '㎡')} · 용량 {metric(analysis.totals.capacityKw, 'kW')} · 발전량 {metric(analysis.totals.annualEnergyKwh, 'kWh/년')}</p>
+                  <p><span style={{ color: LAYER_COLORS.available }}>설치 후보 {metric(analysis.totals.availableAreaM2, '㎡')}</span> · <span style={{ color: LAYER_COLORS.qualified }}>음영 고려 패널 {metric(analysis.totals.panelAreaM2, '㎡')}</span> · 용량 {metric(analysis.totals.capacityKw, 'kW')} · 발전량 {metric(analysis.totals.annualEnergyKwh, 'kWh/년')}</p>
                   {(analysis.excluded.availableAreaM2 > 0 || analysis.excluded.annualEnergyKwh > 0) && <p>합계는 계산된 건물만 더한 값입니다. 미계산 건물 제외: 설치 후보 {analysis.excluded.availableAreaM2}개 · 패널 면적·용량·발전량 {analysis.excluded.annualEnergyKwh}개.</p>}
                   {analysis.summaries.length === 0 ? <p>분석 대상 건물이 없습니다.</p> : <details className="analysis-details">
                     <summary>건물별 결과 ({analysis.summaries.length.toLocaleString('ko-KR')}동)</summary>
-                    {analysis.summaries.map((building) => <p key={building.buildingId}>{building.name} · <span style={{ color: LAYER_COLORS.available }}>설치 후보 {metric(building.availableAreaM2, '㎡')}</span> · 일사량 기준 통과 면적 {metric(building.panelAreaM2, '㎡')} · 용량 {metric(building.capacityKw, 'kW')} · 발전량 {metric(building.annualEnergyKwh, 'kWh/년')}</p>)}
+                    {analysis.summaries.map((building) => <p key={building.buildingId}>{building.name} · <span style={{ color: LAYER_COLORS.available }}>설치 후보 {metric(building.availableAreaM2, '㎡')}</span> · <span style={{ color: LAYER_COLORS.qualified }}>음영 고려 패널 {metric(building.panelAreaM2, '㎡')}</span> · 용량 {metric(building.capacityKw, 'kW')} · 발전량 {metric(building.annualEnergyKwh, 'kWh/년')}</p>)}
                   </details>}
                   <details className="analysis-details">
                     <summary>분석 기준 및 안내</summary>
-                    <p>지도에 표시된 설치 후보는 1×2m 패널을 한 장부터 배치한 면적입니다. 설치 용량과 발전량은 그림자를 반영한 연간 일사량이 무음영 대비 70% 이상인 패널로 계산합니다.</p>
+                    <p>설치 후보는 배치 가능한 1×2m 패널입니다. 음영 고려 패널은 그림자를 반영한 연간 일사량이 그림자 없는 경우의 {sunlightThreshold} 이상인 후보입니다. 이 패널들로 설치 용량과 발전량을 계산합니다.</p>
                     {analysis.warnings.map((warning) => <p key={warning}>{warning}</p>)}
                   </details>
                 </div>}

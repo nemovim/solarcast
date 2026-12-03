@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Feature, Polygon } from 'geojson';
+import { area as geodesicArea } from '@turf/turf';
 import { annualYield, buildSky, estimateSolar, horizonProfile } from '../app/client-solar';
 import { estimateInstallationCost, estimatePaybackYears } from '../app/analysis';
 import type { Viewport } from '../app/map-panel';
@@ -69,6 +70,11 @@ test('footprint estimate includes panel exclusion and neighboring shadows', asyn
     const result=await estimateSolar(viewport,[panel as never],roofs,()=>{});
     const target=result.summaries.find((b)=>b.name==='대상')!;
     const baseline=bare.summaries.find((b)=>b.name==='대상')!;
+    const qualified=bare.qualified_panels.features.find((feature)=>feature.properties?.buildingId===baseline.buildingId);
+    assert.ok(qualified);
+    assert.ok(baseline.panelAreaM2! < baseline.availableAreaM2!);
+    assert.equal(qualified.properties?.areaM2,baseline.panelAreaM2);
+    assert.ok(Math.abs(geodesicArea(qualified)-baseline.panelAreaM2!) < baseline.panelAreaM2!*.01);
     globalThis.fetch=async (input) => String(input).includes('/api/irradiance')
       ? Response.json({monthly:Array(12).fill(100),diffuse:Array(12).fill(40)}) : Response.json({...buildings,features:[buildings.features[0]]});
     const unshaded=await estimateSolar(viewport,[],roofs,()=>{});
@@ -119,6 +125,7 @@ test('missing diffuse data leaves generation and shade-qualified panel area unca
     assert.ok(result.summaries[0].availableAreaM2!>0);
     assert.equal(result.summaries[0].panelAreaM2,null);
     assert.equal(result.summaries[0].annualEnergyKwh,null);
+    assert.deepEqual(result.qualified_panels.features,[]);
   } finally { globalThis.fetch=original; }
 });
 
@@ -209,12 +216,14 @@ test('installation candidates count one or two modules and exclude strips too na
     assert.equal(empty.totals.availableAreaM2,0);
     assert.equal(empty.totals.capacityKw,0);
     assert.deepEqual(empty.available_roofs.features,[]);
+    assert.deepEqual(empty.qualified_panels.features,[]);
 
     for (const count of [1,2]) {
       const result=await estimateSolar(viewport,[],[box(1,1,3.6+count,5.85)],()=>{});
       assert.equal(result.totals.availableAreaM2,count*2);
       assert.equal(result.totals.capacityKw,count*.4);
       assert.equal(result.available_roofs.features[0]?.properties?.areaM2,count*2);
+      assert.deepEqual(result.qualified_panels,result.available_roofs);
     }
 
     const mainOnly=await estimateSolar(viewport,[],[main],()=>{});

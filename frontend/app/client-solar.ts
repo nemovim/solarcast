@@ -2,7 +2,7 @@ import * as turf from '@turf/turf';
 import * as SunCalc from 'suncalc';
 import type { Feature, FeatureCollection, MultiPolygon, Polygon } from 'geojson';
 import type { Viewport } from './map-panel';
-import type { AnalysisResult, Summary } from './analysis';
+import { MIN_UNSHADED_IRRADIATION_RATIO, type AnalysisResult, type Summary } from './analysis';
 import type { BuildingInfo, BuildingCollection } from './vworld-map';
 import { extent } from './client-imagery';
 import type { PanelFeature, RoofFeature } from './client-precomputed';
@@ -246,13 +246,13 @@ export async function estimateSolar(viewport: Viewport, panels: PanelFeature[], 
     const [w,s,e,n]=a.bbox, mx=300/kx, my=300/ky, box=[w-mx,s-my,e+mx,n+my];
     return mapped.filter((b,j) => a!==b && boxesOverlap(bounds[j],box));
   });
-  const results: AnalysisResult={ buildings:{type:'FeatureCollection',features:[]},existing_panels:empty(),available_roofs:empty(),summaries:[],warnings:[],totals:{availableAreaM2:null,panelAreaM2:null,capacityKw:null,annualEnergyKwh:null},excluded:{availableAreaM2:0,panelAreaM2:0,capacityKw:0,annualEnergyKwh:0},models:{roof:null,panel:'NLR RTMDet-Ins'} };
+  const results: AnalysisResult={ buildings:{type:'FeatureCollection',features:[]},existing_panels:empty(),available_roofs:empty(),qualified_panels:empty(),summaries:[],warnings:[],totals:{availableAreaM2:null,panelAreaM2:null,capacityKw:null,annualEnergyKwh:null},excluded:{availableAreaM2:0,panelAreaM2:0,capacityKw:0,annualEnergyKwh:0},models:{roof:null,panel:'NLR RTMDet-Ins'} };
   const panelGeometries=panels.map((panel) => { const clip=intersection(panel,roi); return clip ? {...clip,properties:panel.properties} : null; }).filter((p):p is NonNullable<typeof p> => p!==null);
   results.existing_panels.features = panelGeometries;
   if (!monthly) results.warnings.push('일사량 조회 실패: 발전량은 미계산입니다.');
   results.warnings.push('SAM 옥상 마스크와 건물 외곽선의 겹치는 부분을 평평한 옥상으로 가정하며 옥탑·설비·나무·경사는 반영하지 않습니다.');
   results.warnings.push('각 모듈 중심에서 300m 안의 더 높은 건물로 3° 간격 방위별 지평선을 구합니다. 월별 직달 일사는 매월 3일의 10분 간격 태양 위치에 맑은 날 분포로 나누어 지평선 위의 몫만 더합니다. 산란 일사는 등방성 하늘에서 지평선이 가리는 만큼 줄입니다.');
-  results.warnings.push('수평 설치, 성능계수 0.8을 사용하며 연간 일사량이 가리지 않은 수평면의 70% 이상인 모듈만 포함합니다. 기준은 임의 가정입니다. 패널 경사, 전기적 부분 음영 손실, 반사광은 반영하지 않아 실제 발전량과 차이가 날 수 있습니다.');
+  results.warnings.push('일사량 기준은 이 분석의 가정입니다. 수평 설치와 성능계수 0.8을 사용합니다. 패널 경사, 전기적 부분 음영 손실, 반사광은 반영하지 않아 실제 발전량과 차이가 날 수 있습니다.');
   const assumed=mapped.filter((b)=>b.source==='default').length;
   const fromFloors=mapped.filter((b)=>b.source==='floors').length;
   if (assumed) results.warnings.push(`높이가 없는 건물 ${assumed}개는 15m로 가정했습니다. 그림자와 발전량의 불확실성이 큽니다.`);
@@ -314,22 +314,39 @@ export async function estimateSolar(viewport: Viewport, panels: PanelFeature[], 
     const placement=layout(frame,setback(frame,usable));
     const area=placement.count*MODULE_AREA;
     summary.availableAreaM2=area;
-    if (placement.count) results.available_roofs.features.push({type:'Feature',geometry:rowGeometry(frame,placement.rows,toLonLat),properties:{buildingId:building.id,areaM2:area,heightM:building.height,relief}});
+    const placementProperties = { buildingId: building.id, heightM: building.height, relief };
+    if (placement.count) results.available_roofs.features.push({type:'Feature',geometry:rowGeometry(frame,placement.rows,toLonLat),properties:{...placementProperties,areaM2:area}});
     if (sky) {
       const casters: Caster[]=nearby[index].filter((item)=>item.height>building.height)
         .map((item)=>({rings:localRings.get(item)!,rise:item.height-building.height}));
       let moduleCount=0, irradiation=0;
+      const qualifiedRows: ModuleRow[] = [];
       for (const {column,row,count} of placement.rows) {
         const v=frame.v0+(row+MODULE_V/2)*CELL;
+        let run: ModuleRow | undefined;
         for (let i=0;i<count;i++) {
           const u=frame.u0+(column+(i+.5)*MODULE_U)*CELL;
           const [x,y]=fromFrame(frame,u,v), annual=annualYield(sky,horizonProfile(x,y,casters));
-          if (annual/sky.global>=.7) { moduleCount++; irradiation+=annual; }
+          if (annual / sky.global >= MIN_UNSHADED_IRRADIATION_RATIO) {
+            moduleCount++;
+            irradiation += annual;
+            if (run) run.count++;
+            else {
+              run = { column: column + i * MODULE_U, row, count: 1 };
+              qualifiedRows.push(run);
+            }
+          } else {
+            run = undefined;
+          }
         }
       }
       summary.panelAreaM2=moduleCount*MODULE_AREA;
       summary.capacityKw=Math.round(.4*moduleCount*100)/100;
       summary.annualEnergyKwh=Math.round(.4*.8*irradiation*10)/10;
+      if (qualifiedRows.length) results.qualified_panels.features.push({
+        type: 'Feature', geometry: rowGeometry(frame, qualifiedRows, toLonLat),
+        properties: { ...placementProperties, areaM2: summary.panelAreaM2 },
+      });
     }
     // Yield to the page about every 50 ms rather than per building (timers clamp to ~4 ms).
     if (performance.now()-lastYield>50) {
