@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { ArrowDownRight, ArrowUpRight, CircleHelp, Layers3, MapPin, ScanLine, Sun, SunDim } from 'lucide-react';
+import { ArrowUpRight, CircleHelp, Layers3, MapPin, Ruler, SlidersHorizontal, Sun, SunDim } from 'lucide-react';
 import MapPanel, { INITIAL_POSITION, PLACES, type MapPosition, type Viewport } from './map-panel';
 import { DEFAULT_LAYERS, LAYER_COLORS, LAYERS } from './demo-building';
 import { MIN_UNSHADED_IRRADIATION_RATIO, NAJU_FLAT_ROOF_AREA_LIMIT, NAJU_ROOF_LIMIT_SOURCE, type AnalysisResult } from './analysis';
@@ -167,118 +167,126 @@ export default function Workspace({ vworldEnabled }: { vworldEnabled: boolean })
     <>
       <a className="skip-link" href="#workspace">본문으로 건너뛰기</a>
       <header className="masthead">
-        <div className="shell flex items-center justify-between gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="brand-symbol"><Sun size={23} strokeWidth={2.3} aria-hidden="true" /></div>
-            <div><div className="brand" translate="no">SolarCast<span>.</span></div><div className="brand-sub">옥상 태양광 분석</div></div>
-          </div>
-          <span className="status"><i />분석 서비스</span>
+        <div className="shell flex items-center gap-3">
+          <div className="brand-symbol"><Sun size={21} strokeWidth={2.3} aria-hidden="true" /></div>
+          <h1 className="brand" translate="no">SolarCast<span>.</span></h1>
+          <span className="brand-sub">옥상 태양광 분석</span>
         </div>
       </header>
 
       <main id="workspace" className="shell workspace">
-        <div className="page-intro flex items-end justify-between gap-4">
-          <div>
-            <h1>우리 동네 태양광 잠재력</h1>
-            <p>지도에서 위치를 정하고 옥상 태양광 잠재량을 분석하세요.</p>
-          </div>
-          <a className="help-link shrink-0" href="#analysis-note"><CircleHelp size={16} aria-hidden="true" /> 분석 안내 <ArrowDownRight size={14} aria-hidden="true" /></a>
-        </div>
+        <div className="workspace-grid">
+          <section className="panel settings-action min-w-0" aria-label="분석 실행">
+            <button type="button" className="start-button flex w-full items-center justify-between gap-2" disabled={busy} onClick={startAnalysis}>
+              <span className="flex items-center gap-2"><SunDim size={20} aria-hidden="true" />{busy ? '분석 중' : '분석 시작'}</span><ArrowUpRight size={18} aria-hidden="true" />
+            </button>
+            <p role="status" className="notice-active">{notice}</p>
+            {modelError && <p role="alert">{modelError}</p>}
+            {analysis && resultSettings !== currentSettings && <p>현재 화면과 설정으로 다시 분석해 주세요.</p>}
+          </section>
 
-        <div className="workspace-grid grid gap-4">
           <section className="panel map-card min-w-0" aria-labelledby="map-heading">
             <div className="module-heading flex flex-wrap items-center justify-between gap-3">
-              <h2 id="map-heading" className="flex items-center gap-2"><MapPin size={18} aria-hidden="true" /> 분석 위치</h2>
+              <h2 id="map-heading" className="flex items-center gap-2"><MapPin size={16} aria-hidden="true" /> 분석 지도</h2>
               <div className="places flex flex-wrap gap-1.5" aria-label="도시 바로가기">
-                {PLACES.map((place) => <button type="button" key={place.name} onClick={() => setTarget({ ...place })}>{place.name}</button>)}
+                {PLACES.map((place) => <button type="button" key={place.name} aria-pressed={target.lng === place.lng && target.lat === place.lat} onClick={() => setTarget({ ...place })}>{place.name}</button>)}
               </div>
             </div>
             <MapPanel target={target} onViewport={onViewport} visibility={visibility} showCoverage={showCoverage} vworldEnabled={vworldEnabled} analysis={shownAnalysis} coverage={coverage} panels={visiblePanels} roofs={visibleRoofs} />
           </section>
 
-          <section className="panel settings min-w-0" aria-labelledby="settings-heading">
-            <div className="module-heading flex items-center justify-between gap-2">
-              <h2 id="settings-heading" className="flex items-center gap-2"><ScanLine size={18} aria-hidden="true" /> 분석 설정</h2>
-            </div>
-            <div className="settings-action">
-              <button type="button" className="start-button flex w-full items-center justify-between gap-2" disabled={busy} onClick={startAnalysis}>
-                <span className="flex items-center gap-2"><SunDim size={20} aria-hidden="true" /> 분석 시작</span><ArrowUpRight size={18} aria-hidden="true" />
-              </button>
-              <p role="status" className="notice-active">{notice}</p>
-              {analysis && resultSettings !== currentSettings && <p>현재 화면과 설정으로 다시 분석해 주세요.</p>}
-            </div>
-
-            <div className="settings-body">
-              <fieldset><legend>분석 범위</legend><p>화면에서 패널·옥상 모델이 모두 처리한 영역을 분석합니다. 건물 전체의 설치 면적과 발전량을 보려면 옥상 전체를 화면에 넣어 주세요.</p></fieldset>
-
-              <fieldset>
-                <legend><label htmlFor="panel-model">패널 탐지 모델</label></legend>
-                <select id="panel-model" value={selectedModel} disabled={busy || !models.length} onChange={(event) => setSelectedModel(event.target.value)}>
-                  {models.length ? models.map((model) => <option key={model.id} value={model.id}>{model.name === model.id ? model.name : `${model.name} (${model.id})`}</option>) : <option value="">사전 추론 결과 없음</option>}
-                </select>
-                {modelError && <p role="alert">{modelError}</p>}
-              </fieldset>
-
-              <fieldset>
-                <legend><label htmlFor="roof-model">옥상 탐지 모델</label></legend>
-                <select id="roof-model" value={selectedRoofModel} disabled={busy || !roofModels.length} onChange={(event) => setSelectedRoofModel(event.target.value)}>
-                  {roofModels.length ? roofModels.map((model) => <option key={model.id} value={model.id}>{model.name === model.id ? model.name : `${model.name} (${model.id})`}</option>) : <option value="">사전 추론 결과 없음</option>}
-                </select>
-                {roofPreviewError && <p role="status">옥상 미리보기: {roofPreviewError}</p>}
-              </fieldset>
-
-              <fieldset>
-                <legend><label htmlFor="roof-area-limit">설치 면적 상한</label></legend>
-                <select id="roof-area-limit" value={applyNajuLimit ? 'naju' : 'none'} disabled={busy} onChange={(event) => setApplyNajuLimit(event.target.value === 'naju')}>
-                  <option value="none">상한 미적용</option>
-                  <option value="naju">나주 평지붕 {najuAreaLimit}</option>
-                </select>
-                {applyNajuLimit && <p>나주 기준이 적용되는 평지붕으로 범위를 잡아 주세요. 별도 지구단위계획 기준이 있으면 그 기준을 따릅니다. <a className="underline" href={NAJU_ROOF_LIMIT_SOURCE} target="_blank" rel="noreferrer">조례 별표 1-2</a></p>}
-              </fieldset>
-
-              <fieldset className="layer-settings">
-                <legend className="flex items-center gap-1.5"><Layers3 size={16} aria-hidden="true" /> 지도 레이어</legend>
-                <div className="layer-grid grid grid-cols-2 gap-2">
-                  {LAYERS.filter((layer) => layer.id !== 'final' || applyNajuLimit || limitsApplied).map((layer) => <label key={layer.id} className="layer-option" style={{ '--layer-color': LAYER_COLORS[layer.id] } as CSSProperties}>
-                    <input type="checkbox" name={layer.id} checked={visibility[layer.id]} onChange={(event) => { const checked = event.currentTarget.checked; setVisibility((previous) => ({ ...previous, [layer.id]: checked })); }} /> {layer.name}
-                  </label>)}
-                  <label className="layer-option" style={{ '--layer-color': '#ffc45a' } as CSSProperties}>
-                    <input type="checkbox" name="coverage" checked={showCoverage} onChange={(event) => setShowCoverage(event.currentTarget.checked)} /> 처리 영역 격자
-                  </label>
+          <aside className="analysis-rail min-w-0" aria-label="분석 결과 및 설정">
+            {analysis && <section className="panel analysis-results" aria-labelledby="results-heading">
+              <div className="results-heading">
+                <h2 id="results-heading">분석 결과</h2>
+                <span>{analysis.summaries.length.toLocaleString('ko-KR')}동</span>
+              </div>
+              <dl className="result-highlights">
+                <div>
+                  <dt>{limitsApplied ? '상한 반영 배치' : '음영 고려 패널'}</dt>
+                  <dd style={{ color: limitsApplied ? LAYER_COLORS.final : LAYER_COLORS.qualified }}>{metric(limitsApplied ? analysis.totals.finalPanelAreaM2 : analysis.totals.panelAreaM2, '㎡')}</dd>
                 </div>
-              </fieldset>
+                <div><dt>예상 연간 발전량</dt><dd>{metric(analysis.totals.annualEnergyKwh, 'kWh/년')}</dd></div>
+              </dl>
+              <p>설치 용량 {metric(analysis.totals.capacityKw, 'kW')}</p>
+              {analysis.summaries.length > 0 && <details className="disclosure">
+                <summary>건물별 결과</summary>
+                <div className="disclosure-body building-results">
+                  <p>지도에서 건물을 누르면 면적과 비용을 볼 수 있습니다.</p>
+                  <ul>
+                    {analysis.summaries.map((building) => <li key={building.buildingId}>
+                      <div><span>{building.name}{building.partiallyAnalyzed && <small> 일부 분석</small>}</span><strong>{metric(building.annualEnergyKwh, 'kWh/년')}</strong></div>
+                      <small>후보 {metric(building.availableAreaM2, '㎡')} · 음영 고려 {metric(building.panelAreaM2, '㎡')}{limitsApplied && ` · 최종 ${metric(building.finalPanelAreaM2, '㎡')}`} · 용량 {metric(building.capacityKw, 'kW')}</small>
+                    </li>)}
+                  </ul>
+                </div>
+              </details>}
+            </section>}
 
-              <fieldset>
-                <legend>패널 탐지 신뢰도 <span>· {(panelThreshold * 100).toFixed(0)}%</span></legend>
-                <input type="range" min="0.05" max="0.95" step="0.05" value={panelThreshold} onChange={(event) => setPanelThreshold(Number(event.target.value))} aria-label="패널 탐지 신뢰도" />
-                <p>패널 표시는 즉시 바뀝니다. 설치 후보와 발전량은 분석을 다시 시작하면 반영됩니다.</p>
-                {panelThreshold < previewMinimum && <p>선택한 모델은 신뢰도 {(previewMinimum * 100).toFixed(0)}% 이상 결과만 제공합니다.</p>}
-                {previewError && <p role="status">패널 미리보기: {previewError}</p>}
-              </fieldset>
+            <section className="panel settings" aria-label="분석 설정">
+              <details className="disclosure">
+                <summary><Layers3 size={16} aria-hidden="true" /> 지도 레이어</summary>
+                <div className="disclosure-body">
+                  <div className="layer-grid grid grid-cols-2 gap-2">
+                    {LAYERS.filter((layer) => layer.id !== 'final' || applyNajuLimit || limitsApplied).map((layer) => <label key={layer.id} className="layer-option" style={{ '--layer-color': LAYER_COLORS[layer.id] } as CSSProperties}>
+                      <input type="checkbox" name={layer.id} checked={visibility[layer.id]} onChange={(event) => { const checked = event.currentTarget.checked; setVisibility((previous) => ({ ...previous, [layer.id]: checked })); }} /> {layer.name}
+                    </label>)}
+                    <label className="layer-option" style={{ '--layer-color': '#ffc45a' } as CSSProperties}>
+                      <input type="checkbox" name="coverage" checked={showCoverage} onChange={(event) => setShowCoverage(event.currentTarget.checked)} /> 처리 영역 격자
+                    </label>
+                  </div>
+                </div>
+              </details>
 
-              {analysis && <div className="analysis-results"><h3>분석 구역 합계</h3>
-                  <p><span style={{ color: LAYER_COLORS.available }}>설치 후보 {metric(analysis.totals.availableAreaM2, '㎡')}</span> · <span style={{ color: LAYER_COLORS.qualified }}>음영 고려 패널 {metric(analysis.totals.panelAreaM2, '㎡')}</span> · 용량 {metric(analysis.totals.capacityKw, 'kW')} · 발전량 {metric(analysis.totals.annualEnergyKwh, 'kWh/년')}</p>
-                  {limitsApplied && <p style={{ color: LAYER_COLORS.final }}>상한 반영 최종 배치 {metric(analysis.totals.finalPanelAreaM2, '㎡')}</p>}
-                  {(analysis.excluded.availableAreaM2 > 0 || analysis.excluded.annualEnergyKwh > 0) && <p>합계는 계산된 건물만 더한 값입니다. 미계산 건물은 설치 후보 {analysis.excluded.availableAreaM2}동, 음영 고려 패널 {analysis.excluded.panelAreaM2}동, 용량·발전량 {analysis.excluded.annualEnergyKwh}동입니다.</p>}
-                  {analysis.summaries.length === 0 ? <p>분석 대상 건물이 없습니다.</p> : <details className="analysis-details">
-                    <summary>건물별 결과 ({analysis.summaries.length.toLocaleString('ko-KR')}동)</summary>
-                    {analysis.summaries.map((building) => <p key={building.buildingId}>{building.name}{building.partiallyAnalyzed && ' (일부 분석)'} · <span style={{ color: LAYER_COLORS.available }}>설치 후보 {metric(building.availableAreaM2, '㎡')}</span> · <span style={{ color: LAYER_COLORS.qualified }}>음영 고려 패널 {metric(building.panelAreaM2, '㎡')}</span>{limitsApplied && <> · <span style={{ color: LAYER_COLORS.final }}>최종 배치 {metric(building.finalPanelAreaM2, '㎡')}</span></>} · 용량 {metric(building.capacityKw, 'kW')} · 발전량 {metric(building.annualEnergyKwh, 'kWh/년')}</p>)}
-                  </details>}
-                  <details className="analysis-details">
-                    <summary>분석 기준 및 안내</summary>
-                    <p>설치 후보는 배치 가능한 1×2m 패널입니다. 음영 고려 패널은 그림자를 반영한 연간 일사량이 그림자 없는 경우의 {sunlightThreshold} 이상인 후보입니다.</p>
-                    {limitsApplied && <p>상한 적용 시 해당 후보를 발전량이 큰 순서로 골라 신규 설치 면적 한도까지 배치합니다. 용량과 발전량은 이 최종 배치 기준입니다.</p>}
+              <details className="disclosure">
+                <summary><SlidersHorizontal size={16} aria-hidden="true" /> 모델과 신뢰도</summary>
+                <div className="disclosure-body model-controls">
+                  <label htmlFor="panel-model">패널 탐지 모델</label>
+                  <select id="panel-model" value={selectedModel} disabled={busy || !models.length} onChange={(event) => setSelectedModel(event.target.value)}>
+                    {models.length ? models.map((model) => <option key={model.id} value={model.id}>{model.name === model.id ? model.name : `${model.name} (${model.id})`}</option>) : <option value="">사전 추론 결과 없음</option>}
+                  </select>
+                  <label htmlFor="roof-model">옥상 탐지 모델</label>
+                  <select id="roof-model" value={selectedRoofModel} disabled={busy || !roofModels.length} onChange={(event) => setSelectedRoofModel(event.target.value)}>
+                    {roofModels.length ? roofModels.map((model) => <option key={model.id} value={model.id}>{model.name === model.id ? model.name : `${model.name} (${model.id})`}</option>) : <option value="">사전 추론 결과 없음</option>}
+                  </select>
+                  <label htmlFor="panel-threshold" className="threshold-label">패널 탐지 신뢰도 <output htmlFor="panel-threshold">{(panelThreshold * 100).toFixed(0)}%</output></label>
+                  <input id="panel-threshold" type="range" min="0.05" max="0.95" step="0.05" value={panelThreshold} onChange={(event) => setPanelThreshold(Number(event.target.value))} />
+                  {panelThreshold < previewMinimum && <p>이 모델의 저장 결과는 신뢰도 {(previewMinimum * 100).toFixed(0)}%부터 제공됩니다.</p>}
+                  {previewError && <p role="status">패널 미리보기 · {previewError}</p>}
+                  {roofPreviewError && <p role="status">옥상 미리보기 · {roofPreviewError}</p>}
+                </div>
+              </details>
+
+              <details className="disclosure">
+                <summary><Ruler size={16} aria-hidden="true" /> 설치 면적 상한{applyNajuLimit && <small>나주 {najuAreaLimit}</small>}</summary>
+                <div className="disclosure-body">
+                  <select id="roof-area-limit" aria-label="설치 면적 상한" value={applyNajuLimit ? 'naju' : 'none'} disabled={busy} onChange={(event) => setApplyNajuLimit(event.target.value === 'naju')}>
+                    <option value="none">상한 미적용</option>
+                    <option value="naju">나주 평지붕 {najuAreaLimit}</option>
+                  </select>
+                  {applyNajuLimit && <p>나주 기준이 적용되는 평지붕을 분석할 때 선택하세요. 별도 지구단위계획 기준이 있으면 그 기준을 따릅니다. <a href={NAJU_ROOF_LIMIT_SOURCE} target="_blank" rel="noreferrer">조례 별표 1-2</a></p>}
+                </div>
+              </details>
+
+              <details className="disclosure">
+                <summary><CircleHelp size={16} aria-hidden="true" /> 분석 안내</summary>
+                <div className="disclosure-body">
+                  <p>화면에서 두 모델이 처리한 영역을 분석합니다. 건물 전체 결과를 보려면 옥상 전체를 화면에 넣어 주세요.</p>
+                  <p>설치 후보는 배치 가능한 1×2m 패널입니다. 음영 고려 패널은 연간 일사량이 무음영 대비 {sunlightThreshold} 이상인 후보입니다.</p>
+                  {analysis && <>
+                    <dl className="detail-totals">
+                      <div><dt>설치 후보</dt><dd style={{ color: LAYER_COLORS.available }}>{metric(analysis.totals.availableAreaM2, '㎡')}</dd></div>
+                      {limitsApplied && <div><dt>음영 고려 패널</dt><dd style={{ color: LAYER_COLORS.qualified }}>{metric(analysis.totals.panelAreaM2, '㎡')}</dd></div>}
+                    </dl>
+                    {analysis.excluded.annualEnergyKwh > 0 && <p>발전량 미계산 {analysis.excluded.annualEnergyKwh}동은 발전량 합계에서 제외됩니다.</p>}
                     {analysis.warnings.map((warning) => <p key={warning}>{warning}</p>)}
-                  </details>
-              </div>}
-            </div>
-          </section>
+                  </>}
+                  <p>현장 조건에 따라 실제 시공 면적과 발전량이 달라질 수 있습니다.</p>
+                </div>
+              </details>
+            </section>
+          </aside>
         </div>
-
-        <footer className="workspace-footer flex flex-wrap justify-between gap-x-4 gap-y-2" id="analysis-note" tabIndex={-1}>
-          <p><CircleHelp size={15} aria-hidden="true" /> 분석 결과는 추정치이며 시공 판단에는 현장 검토가 필요합니다.</p>
-          <p>사전 추론 결과 → 면적·그림자·발전량 추정</p>
-        </footer>
       </main>
     </>
   );

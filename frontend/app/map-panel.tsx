@@ -336,6 +336,9 @@ export default function MapPanel({ target, onViewport, visibility, showCoverage,
     empty: '이 범위에는 표시할 건물이 없어요.', ready: `건물 ${demoNumber.format(buildingCount)}개 불러옴 · 건물을 눌러 보세요.`,
     partial: `건물 ${demoNumber.format(buildingCount)}개 불러옴 · 더 확대해 주세요`, error: '건물을 불러오지 못했어요. 지도를 이동해 다시 조회해 주세요.',
   }[buildingStatus];
+  const mapHint = viewingDemo ? '시연 건물을 누르면 결과가 열려요'
+    : analysis ? '건물을 눌러 분석 결과 보기'
+    : vworldEnabled && visibility.buildings ? buildingStatusText : '';
 
   return (
     <div className="map-frame relative isolate min-w-0 overflow-hidden" aria-label="분석 위치 지도">
@@ -362,15 +365,17 @@ export default function MapPanel({ target, onViewport, visibility, showCoverage,
         }}><Box size={15} aria-hidden="true" />{tilted && !viewingDemo ? '2D' : '3D'}</button>}
       </div>
       <div className="map-tag absolute top-4 left-4 flex items-center gap-2"><Globe2 size={14} aria-hidden="true" />{streets ? (vworldEnabled ? '항공사진 연결 실패 · 기본 지도' : '기본 지도 · OSM') : '항공사진 · 브이월드'}</div>
-      <button ref={demoButton} type="button" className="map-demo-button" onClick={showDemo} disabled={state !== 'ready'} aria-expanded={popupOpen} aria-controls={popupOpen ? 'building-result' : undefined}><Box size={17} aria-hidden="true" /> 3D 건물 시연</button>
-      {!viewingDemo && (analysis || (vworldEnabled && visibility.buildings && (buildingStatus === 'ready' || buildingStatus === 'partial'))) && <button ref={mapElement} type="button" className="map-center-info" aria-label="지도 중심 건물 정보" onClick={() => {
-        const map = mapRef.current;
-        if (!map) return;
-        const canvas = map.getCanvas();
-        const building = buildingAt(map, [canvas.clientWidth / 2, canvas.clientHeight / 2], analysis);
-        fromDemo.current = false;
-        setSelection(building ?? { name: '지도 중심에 건물이 없어요', heightM: 0, heightSource: 'default' });
-      }}><LocateFixed size={14} aria-hidden="true" /> 중심 건물 정보</button>}
+      <div className="map-secondary">
+        <button ref={demoButton} type="button" className="map-demo-button" onClick={showDemo} disabled={state !== 'ready'} aria-expanded={selection === 'demo'} aria-controls={selection === 'demo' ? 'building-result' : undefined}><Box size={14} aria-hidden="true" /> 건물 시연</button>
+        {!viewingDemo && (analysis || (vworldEnabled && visibility.buildings && (buildingStatus === 'ready' || buildingStatus === 'partial'))) && <button ref={mapElement} type="button" className="map-center-info" aria-label="지도 중심 건물 정보" onClick={() => {
+          const map = mapRef.current;
+          if (!map) return;
+          const canvas = map.getCanvas();
+          const building = buildingAt(map, [canvas.clientWidth / 2, canvas.clientHeight / 2], analysis);
+          fromDemo.current = false;
+          setSelection(building ?? { name: '지도 중심에 건물이 없어요', heightM: 0, heightSource: 'default' });
+        }}><Crosshair size={14} aria-hidden="true" /> 중심 건물</button>}
+      </div>
       {state !== 'ready' && (
         <div className="map-message" role="status">
           <Compass size={28} aria-hidden="true" />
@@ -378,7 +383,7 @@ export default function MapPanel({ target, onViewport, visibility, showCoverage,
           <span>{state === 'loading' ? '지도 연결을 확인하고 있어요.' : '연결 또는 브라우저의 WebGL 지원을 확인해 주세요.'}</span>
         </div>
       )}
-      {!popupOpen && <div className="map-caption absolute left-4 bottom-5" role="status"><Crosshair size={15} aria-hidden="true" /> {viewingDemo ? '시연 건물을 누르면 결과가 열려요' : analysis ? '분석한 건물을 눌러 결과를 확인하세요.' : !vworldEnabled ? '브이월드 미연결 · 기본 지도' : !visibility.buildings ? '3D 건물 레이어가 꺼져 있어요.' : buildingStatusText}</div>}
+      {state === 'ready' && !popupOpen && mapHint && <div className="map-caption" role="status">{mapHint}</div>}
       {selection && <BuildingPopup selection={selection} summary={buildingResult} roofAreaLimit={analysis?.roofAreaLimit ?? null} savingsRate={savingsRate} onSavingsRateChange={setSavingsRate} closeButton={closeButton} onClose={closePopup} />}
     </div>
   );
