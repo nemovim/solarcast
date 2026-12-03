@@ -64,12 +64,16 @@ test('footprint estimate includes panel exclusion and neighboring shadows', asyn
     ? Response.json({monthly:Array(12).fill(100),diffuse:Array(12).fill(40)}) : Response.json(buildings);
   const viewport: Viewport=[[lon-2*dx,lat+14*dy],[lon+14*dx,lat+14*dy],[lon+14*dx,lat-12*dy],[lon-2*dx,lat-12*dy]];
   const panel={type:'Feature',geometry:{type:'MultiPolygon',coordinates:[box(4,4,7,7).coordinates]},properties:{confidence:.9}} as const;
+  const groundPanel={...panel,geometry:box(12.5,1,14,3)};
   try {
     const roofs = buildings.features as never;
     const bare=await estimateSolar(viewport,[],roofs,()=>{});
-    const result=await estimateSolar(viewport,[panel as never],roofs,()=>{});
+    const result=await estimateSolar(viewport,[panel, panel, groundPanel] as never,roofs,()=>{});
     const target=result.summaries.find((b)=>b.name==='대상')!;
     const baseline=bare.summaries.find((b)=>b.name==='대상')!;
+    assert.ok(Math.abs(target.totalRoofAreaM2-144)<.5);
+    assert.equal(target.existingPanelAreaM2,9);
+    assert.equal(baseline.existingPanelAreaM2,0);
     const qualified=bare.qualified_panels.features.find((feature)=>feature.properties?.buildingId===baseline.buildingId);
     assert.ok(qualified);
     assert.ok(baseline.panelAreaM2! < baseline.availableAreaM2!);
@@ -89,11 +93,16 @@ test('footprint estimate includes panel exclusion and neighboring shadows', asyn
     const smaller = await estimateSolar(viewport,[],smallerRoof as never,()=>{});
     assert.ok(smaller.summaries.find((b)=>b.name==='대상')!.availableAreaM2! < baseline.availableAreaM2!);
     const coverage = {type:'FeatureCollection',features:[{type:'Feature',geometry:box(0,-1,6,14),properties:{}}]} as never;
-    const partial = await estimateSolar(viewport,[],roofs,()=>{},coverage);
-    assert.ok(partial.summaries.find((b)=>b.name==='대상')!.availableAreaM2! < baseline.availableAreaM2!);
+    const partial = await estimateSolar(viewport,[panel as never],roofs,()=>{},coverage);
+    const clipped = partial.summaries.find((b)=>b.name==='대상')!;
+    assert.equal(clipped.totalRoofAreaM2,target.totalRoofAreaM2);
+    assert.ok(clipped.roofAreaM2! < target.roofAreaM2!);
+    assert.equal(clipped.existingPanelAreaM2,6);
+    assert.ok(clipped.availableAreaM2! < baseline.availableAreaM2!);
     assert.ok(!partial.summaries.some((b)=>b.name==='인접'));
-    const noRoof=await estimateSolar(viewport,[],[],()=>{});
+    const noRoof=await estimateSolar(viewport,[panel as never],[],()=>{});
     assert.equal(noRoof.summaries[0].availableAreaM2, null);
+    assert.equal(noRoof.summaries[0].existingPanelAreaM2,9);
   } finally { globalThis.fetch=realFetch; }
 });
 

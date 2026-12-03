@@ -41,6 +41,7 @@ const CELL=0.125, SETBACK=1;
 const MODULE_U=1/CELL, MODULE_V=2/CELL, ROW_PITCH=3/CELL, STEP_U=.25/CELL, STEP_V=.75/CELL;
 const MODULE_AREA=MODULE_U*MODULE_V*CELL*CELL;
 const PAD=Math.ceil(SETBACK/CELL)+1;
+const cellAreaM2 = (cells: number) => Math.round(cells * CELL * CELL * 100) / 100;
 
 // Building frame: (u, v) metres rotated so the longest wall points along +v.
 type Frame = { cx: number; cy: number; cos: number; sin: number; u0: number; v0: number; w: number; h: number };
@@ -299,18 +300,26 @@ export async function estimateSolar(viewport: Viewport, panels: PanelFeature[], 
       const b=roofBounds[i], o=Math.max(0,Math.min(b[2],building.bbox[2])-Math.max(b[0],building.bbox[0]))*Math.max(0,Math.min(b[3],building.bbox[3])-Math.max(b[1],building.bbox[1]));
       if (o>overlap) { overlap=o; relief=roofReliefs[i]; }
     }
-    let roofCells=0;
-    for (let i=0;i<usable.length;i++) { usable[i]&=inFootprint[i]; roofCells+=usable[i]; }
+    const nearbyPanels = panelParts.filter((_,i)=>near(panelBounds[i]));
+    const existing = nearbyPanels.length ? rasterize(frame,nearbyPanels.map(toUV)) : null;
+    let roofCells = 0, existingPanelCells = 0;
+    for (let i=0;i<usable.length;i++) {
+      const roof = usable[i] & inFootprint[i];
+      const occupied = (existing?.[i] ?? 0) & inFootprint[i];
+      roofCells += roof;
+      existingPanelCells += occupied;
+      usable[i] = roof & (1 - occupied);
+    }
     const summary: Summary={
       buildingId:building.id,name:building.name,heightM:building.height,heightSource:building.source,
-      roofAreaM2:roofCells ? Math.round(roofCells*CELL*CELL*100)/100 : null,
+      totalRoofAreaM2:cellAreaM2(footprintCells),
+      roofAreaM2:roofCells ? cellAreaM2(roofCells) : null,
+      existingPanelAreaM2:cellAreaM2(existingPanelCells),
       availableAreaM2:null,panelAreaM2:null,capacityKw:null,annualEnergyKwh:null,
     };
     results.summaries.push(summary);
     results.buildings.features.push({...footprint,properties:summary});
     if (!roofCells) { missingRoof++; continue; }
-    const existing=rasterize(frame,panelParts.filter((_,i)=>near(panelBounds[i])).map(toUV));
-    for (let i=0;i<usable.length;i++) usable[i]&=1-existing[i];
     const placement=layout(frame,setback(frame,usable));
     const area=placement.count*MODULE_AREA;
     summary.availableAreaM2=area;

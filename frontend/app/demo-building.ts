@@ -24,7 +24,8 @@ type SceneMap = MapLibreMap;
 
 export const DEMO_BUILDING = {
   id: 'solarcast-demo-01', name: '가상 건물 01', longitude: 126.97795, latitude: 37.56632,
-  heightM: 31, availableAreaM2: 284, panelAreaM2: 240, capacityKw: 48, annualEnergyKwh: 58920,
+  heightM: 31, totalRoofAreaM2: 4200, existingPanelAreaM2: 340,
+  availableAreaM2: 284, panelAreaM2: 240, capacityKw: 48, annualEnergyKwh: 58920,
 };
 
 const SOURCE = 'solarcast-demo';

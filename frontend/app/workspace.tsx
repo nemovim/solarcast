@@ -251,6 +251,7 @@ export default function Workspace({ vworldEnabled }: { vworldEnabled: boolean })
                   <details className="analysis-details">
                     <summary>분석 기준 및 안내</summary>
                     <p>설치 후보는 배치 가능한 1×2m 패널입니다. 음영 고려 패널은 그림자를 반영한 연간 일사량이 그림자 없는 경우의 {sunlightThreshold} 이상인 후보입니다. 이 패널들로 설치 용량과 발전량을 계산합니다.</p>
+                    <p>설치 면적 상한은 지역과 사업의 인허가·지원 기준을 따로 확인해야 합니다.</p>
                     {analysis.warnings.map((warning) => <p key={warning}>{warning}</p>)}
                   </details>
                 </div>}

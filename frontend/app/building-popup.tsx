@@ -1,6 +1,6 @@
 import { Box, X } from 'lucide-react';
 import type { RefObject } from 'react';
-import { estimateInstallationCost, estimatePaybackYears, INSTALLATION_COST_SOURCE, type Summary } from './analysis';
+import { DEFAULT_ELECTRICITY_SAVINGS_RATE, estimateInstallationCost, estimatePaybackYears, INSTALLATION_COST_SOURCE, type Summary } from './analysis';
 import { DEMO_BUILDING, LAYER_COLORS } from './demo-building';
 import type { BuildingInfo } from './vworld-map';
 
@@ -30,7 +30,7 @@ export default function BuildingPopup({ selection, summary, savingsRate, onSavin
   const paybackYears = estimatePaybackYears(installationCost, result?.annualEnergyKwh ?? null, savingsRate);
   let note = '고정된 시연 데이터입니다.';
   if (summary) {
-    note = summary.roofAreaM2 === null ? '옥상 탐지 결과가 없어 설치 가능성을 계산하지 못했어요.' : '선택한 분석 범위에 포함된 옥상 기준입니다.';
+    note = '전체 면적은 건물 외곽선으로 추정한 수평 면적입니다. 나머지 면적은 분석 범위 기준입니다.';
   } else if (actual) {
     note = actual.heightM > 0 ? '이 건물의 분석 결과가 아직 없어요.' : '지도를 움직이거나 화면의 건물을 직접 눌러 주세요.';
   }
@@ -45,15 +45,24 @@ export default function BuildingPopup({ selection, summary, savingsRate, onSavin
         <button ref={closeButton} type="button" aria-label="건물 분석 결과 닫기" onClick={onClose}><X size={18} aria-hidden="true" /></button>
       </div>
       <p id="building-result-note">{note}</p>
-      {result && <dl className="building-metrics">
-        {summary && <Metric label="탐지 옥상 면적" value={summary.roofAreaM2} unit="㎡" color={LAYER_COLORS.roofs} />}
-        <Metric label="설치 후보 면적" value={result.availableAreaM2} unit="㎡" color={LAYER_COLORS.available} />
-        <Metric label="음영 고려 패널 면적" value={result.panelAreaM2} unit="㎡" color={LAYER_COLORS.qualified} />
-        <Metric label="설치 용량" value={result.capacityKw} unit="kW" />
-        <Metric label="예상 설치비" value={installationCost} unit="원" />
-        <Metric label="예상 연간 발전량" value={result.annualEnergyKwh} unit="kWh/년" />
-        <Metric label="예상 설치비 회수기간" value={paybackYears} unit="년" formatter={paybackNumber} />
-      </dl>}
+      {result && <>
+        <dl className="building-metrics" aria-label="옥상 면적과 패널 배치">
+          <Metric label="옥상 전체 면적 (추정)" value={result.totalRoofAreaM2} unit="㎡" color={LAYER_COLORS.buildings} />
+          {summary && <Metric label="탐지 옥상 면적" value={summary.roofAreaM2} unit="㎡" color={LAYER_COLORS.roofs} />}
+          <Metric label="기존 패널 면적" value={result.existingPanelAreaM2} unit="㎡" color={LAYER_COLORS.panels} />
+          <Metric label="신규 설치 후보 면적" value={result.availableAreaM2} unit="㎡" color={LAYER_COLORS.available} />
+          <Metric label="음영 고려 패널 면적" value={result.panelAreaM2} unit="㎡" color={LAYER_COLORS.qualified} />
+        </dl>
+        {summary && <p className="building-cost-note">{summary.roofAreaM2 === null
+          ? '탐지된 옥상이 없어 신규 배치를 계산하지 못했습니다.'
+          : '탐지 옥상에서 기존 패널과 겹치는 곳을 빼고, 이격 거리를 적용해 신규 패널을 배치합니다.'}</p>}
+        <dl className="building-metrics" aria-label="발전량과 회수기간">
+          <Metric label="설치 용량" value={result.capacityKw} unit="kW" />
+          <Metric label="예상 연간 발전량" value={result.annualEnergyKwh} unit="kWh/년" />
+          <Metric label="예상 설치비" value={installationCost} unit="원" />
+          <Metric label="예상 설치비 회수기간" value={paybackYears} unit="년" formatter={paybackNumber} />
+        </dl>
+      </>}
       {installationCost !== null && installationCost > 0 && <>
         <label className="payback-rate">
           <span>1kWh당 전기요금 절감액</span>
@@ -62,7 +71,7 @@ export default function BuildingPopup({ selection, summary, savingsRate, onSavin
             onSavingsRateChange(Number.isFinite(rate) ? rate : null);
           }} /> 원/kWh</span>
         </label>
-        <p id="payback-assumptions" className="building-cost-note">태양광 전기를 직접 써서 아끼는 금액입니다. 발전량 전량 자가소비 가정 · 보조금 및 유지비 미반영</p>
+        <p id="payback-assumptions" className="building-cost-note">기본값 {DEFAULT_ELECTRICITY_SAVINGS_RATE}원/kWh는 예시입니다. 실제 절감액은 <a href="https://kesis.keei.re.kr/pdfOpen.es?bid=0047&list_no=1060&seq=2#page=169" target="_blank" rel="noreferrer">계약 종류와 사용량 구간</a>에 따라 달라집니다. 발전량 전량 자가소비 가정 · 보조금 및 유지비 미반영</p>
         <p className="building-cost-note">설치비는 <a href={INSTALLATION_COST_SOURCE} target="_blank" rel="noreferrer">2026 주택지원 3kW 사업비 상한</a> 기준으로 환산</p>
       </>}
     </section>
