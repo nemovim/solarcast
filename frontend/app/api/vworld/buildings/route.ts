@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import type { MultiPolygon, Polygon, Position } from 'geojson';
@@ -15,6 +16,11 @@ const text = (value: unknown) => typeof value === 'string' ? value.trim().slice(
 type BuildingFeature = BuildingCollection['features'][number];
 type Box = [number, number, number, number];
 type LocalDataset = { bounds: Box; items: { box: Box; feature: BuildingFeature }[] };
+
+// The map and the analysis load different bounds, so their result order can differ.
+function buildingId(geometry: BuildingFeature['geometry']): string {
+  return `building-${createHash('sha256').update(JSON.stringify(geometry.coordinates)).digest('hex').slice(0, 24)}`;
+}
 
 function geometryBounds(geometry: Polygon | MultiPolygon): Box {
   let w = Infinity, s = Infinity, e = -Infinity, n = -Infinity;
@@ -56,7 +62,7 @@ function getLocalBuildings(): LocalDataset | null {
       if (box[1] < bs) bs = box[1];
       if (box[2] > be) be = box[2];
       if (box[3] > bn) bn = box[3];
-      items.push({ box, feature });
+      items.push({ box, feature: { ...feature, properties: { ...feature.properties, buildingId: buildingId(feature.geometry) } } });
     }
     const bounds: Box = Array.isArray(raw.bounds) && raw.bounds.length === 4 ? raw.bounds : [bw, bs, be, bn];
     cachedLocal = items.length ? { bounds, items } : null;
@@ -121,7 +127,7 @@ export async function GET(request: Request) {
         const p = feature.properties ?? {};
         const height = positive(p.heit ?? p.height);
         const floors = positive(p.gro_flo_co);
-        const properties: BuildingInfo = { name: text(p.buld_nm) || text(p.buld_nm_dc) || '건물', heightM: Math.min(1000, height ?? (floors ? floors * 3.3 : 15)), heightSource: height ? 'record' : floors ? 'floors' : 'default' };
+        const properties: BuildingInfo = { buildingId: buildingId(geometry), name: text(p.buld_nm) || text(p.buld_nm_dc) || '건물', heightM: Math.min(1000, height ?? (floors ? floors * 3.3 : 15)), heightSource: height ? 'record' : floors ? 'floors' : 'default' };
         features.push({ type: 'Feature', geometry, properties });
       }
       const total = positive(response.page?.total);

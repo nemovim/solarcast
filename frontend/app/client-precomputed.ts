@@ -4,7 +4,7 @@ import { extent, worldCoordinate, worldPixel } from './client-imagery';
 import { booleanIntersects, polygon, featureCollection } from '@turf/turf';
 
 type Tile = { file: string; count: number; processed_at: string };
-export type PrecomputedManifest = { version: number; zoom: number; model: string; model_sha256: string; min_confidence?: number; source: string; imagery_observed_at: string | null; updated_at: string; tiles: Record<string, Tile> };
+export type PrecomputedManifest = { version: number; zoom: number; model: string; model_sha256: string; min_confidence?: number; relief?: string | null; source: string; imagery_observed_at: string | null; updated_at: string; tiles: Record<string, Tile> };
 export type PanelFeature = Feature<Polygon | MultiPolygon, { confidence: number }>;
 export type RoofFeature = Feature<Polygon | MultiPolygon>;
 export type PrecomputedModel = { id: string; name: string };
@@ -14,9 +14,10 @@ export type ModelKind = 'panel' | 'roof' | 'relief';
 export type TileStore = { manifests: Map<string, Promise<PrecomputedManifest>>; tiles: Map<string, Promise<RoofFeature[]>> };
 export const createTileStore = (): TileStore => ({ manifests: new Map(), tiles: new Map() });
 const CONCURRENCY = 16;
+const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
 
 function modelPath(kind: ModelKind, modelId: string): string {
-  if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(modelId)) throw new Error('사전 추론 모델 이름이 올바르지 않습니다.');
+  if (!MODEL_ID.test(modelId)) throw new Error('사전 추론 모델 이름이 올바르지 않습니다.');
   return `/precomputed/${kind}/${encodeURIComponent(modelId)}`;
 }
 
@@ -25,7 +26,7 @@ export async function readModels(kind: ModelKind): Promise<PrecomputedModel[]> {
   if (response.status === 404) return [];
   if (!response.ok) throw new Error('사전 추론 모델 목록을 불러오지 못했습니다.');
   const catalog = await response.json();
-  if (catalog.version !== 1 || !Array.isArray(catalog.models) || catalog.models.some((model: PrecomputedModel) => !model || typeof model.id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(model.id) || typeof model.name !== 'string') || new Set(catalog.models.map((model: PrecomputedModel) => model.id)).size !== catalog.models.length) throw new Error('사전 추론 모델 목록 형식이 올바르지 않습니다.');
+  if (catalog.version !== 1 || !Array.isArray(catalog.models) || catalog.models.some((model: PrecomputedModel) => !model || typeof model.id !== 'string' || !MODEL_ID.test(model.id) || typeof model.name !== 'string') || new Set(catalog.models.map((model: PrecomputedModel) => model.id)).size !== catalog.models.length) throw new Error('사전 추론 모델 목록 형식이 올바르지 않습니다.');
   return catalog.models;
 }
 
@@ -35,6 +36,7 @@ export async function readManifest(kind: ModelKind, modelId: string): Promise<Pr
   if (!response.ok) throw new Error('사전 추론 목록을 불러오지 못했습니다.');
   const manifest: PrecomputedManifest = await response.json();
   if (manifest.version !== 1 || manifest.zoom !== 19 || typeof manifest.tiles !== 'object' || manifest.tiles === null || (kind === 'panel' && typeof manifest.min_confidence !== 'number')) throw new Error('사전 추론 목록 형식이 올바르지 않습니다.');
+  if (kind === 'roof' && manifest.relief != null && (typeof manifest.relief !== 'string' || !MODEL_ID.test(manifest.relief))) throw new Error('옥상 위치 보정 레이어 이름이 올바르지 않습니다.');
   return manifest;
 }
 
@@ -161,7 +163,7 @@ export async function loadRoofs(modelId: string, viewport: Viewport, progress: (
   return {roofs: result.features, manifest: result.manifest};
 }
 
-export async function loadAvailable(panelModel: string, roofModel: string, viewport: Viewport, threshold: number, progress: (s: string) => void, store = createTileStore(), reliefLayer?: string) {
+export async function loadAvailable(panelModel: string, roofModel: string, viewport: Viewport, threshold: number, progress: (s: string) => void, store = createTileStore(), fallbackRelief?: string) {
   const [panelManifest, roofManifest] = await Promise.all([cachedManifest(store, 'panel', panelModel), cachedManifest(store, 'roof', roofModel)]);
   // Only processed tiles inside the viewport's tile range need a geometry test.
   const { x0, x1, y0, y1 } = tileRange(viewport);
@@ -180,6 +182,7 @@ export async function loadAvailable(panelModel: string, roofModel: string, viewp
     loadTiles('roof', roofModel, viewport, 0, progress, roofManifest, selected, store),
   ]);
   // Where roofs appear in the photo, when a relief layer covers the analysed tiles.
+  const reliefLayer = roofManifest.relief ?? fallbackRelief;
   let reliefBuildings: RoofFeature[] = [];
   if (reliefLayer) {
     const reliefManifest = await cachedManifest(store, 'relief', reliefLayer);

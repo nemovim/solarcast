@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { Feature, Polygon } from 'geojson';
 import { annualYield, buildSky, estimateSolar, horizonProfile } from '../app/client-solar';
+import { estimateInstallationCost } from '../app/analysis';
 import type { Viewport } from '../app/map-panel';
 import { worldCoordinate, worldPixel, extent } from '../app/client-imagery';
 
@@ -128,7 +129,7 @@ test('totals add computed buildings and count the ones left out', async () => {
     [lon+x0*dx,lat+y0*dy],[lon+x1*dx,lat+y0*dy],[lon+x1*dx,lat+y1*dy],[lon+x0*dx,lat+y1*dy],[lon+x0*dx,lat+y0*dy],
   ]] });
   const buildings={type:'FeatureCollection',features:[
-    {type:'Feature',geometry:box(0,0,12,12),properties:{name:'옥상 있음',heightM:15,heightSource:'record'}},
+    {type:'Feature',geometry:box(0,0,12,12),properties:{buildingId:'test-roof',name:'옥상 있음',heightM:15,heightSource:'record'}},
     {type:'Feature',geometry:box(30,0,42,12),properties:{name:'옥상 없음',heightM:15,heightSource:'record'}},
   ]};
   const realFetch=globalThis.fetch;
@@ -138,12 +139,22 @@ test('totals add computed buildings and count the ones left out', async () => {
   try {
     const result=await estimateSolar(viewport,[],[buildings.features[0]] as never,()=>{});
     const computed=result.summaries.find((b)=>b.name==='옥상 있음')!;
+    assert.equal(computed.buildingId,'test-roof');
+    assert.equal(computed.heightM,15);
+    assert.ok(computed.roofAreaM2!>=computed.availableAreaM2!);
+    assert.deepEqual(result.buildings.features[0].properties,computed);
     assert.equal(result.totals.availableAreaM2,computed.availableAreaM2);
     assert.equal(result.totals.annualEnergyKwh,computed.annualEnergyKwh);
     assert.deepEqual(result.excluded,{availableAreaM2:1,panelAreaM2:1,capacityKw:1,annualEnergyKwh:1});
     const none=await estimateSolar(viewport,[],[],()=>{});
     assert.equal(none.totals.availableAreaM2,null);
   } finally { globalThis.fetch=realFetch; }
+});
+
+test('installation cost scales from the published reference and preserves an uncomputed result', () => {
+  assert.equal(estimateInstallationCost(3),4_541_000);
+  assert.equal(estimateInstallationCost(0),0);
+  assert.equal(estimateInstallationCost(null),null);
 });
 
 test('virtual modules are not placed over holes in the usable roof', async () => {

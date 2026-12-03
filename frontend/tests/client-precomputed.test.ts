@@ -97,6 +97,25 @@ test('reports when the two models have no common processed tile', async () => {
   finally { globalThis.fetch=original; }
 });
 
+test('analysis loads the roof model’s declared relief before a legacy fallback', async () => {
+  const original=globalThis.fetch;
+  const urls: string[]=[];
+  globalThis.fetch=async (url) => {
+    const path=String(url);
+    urls.push(path);
+    const relief=path.includes('/precomputed/roof/with-relief/') ? 'declared' : undefined;
+    return Response.json({...manifest,relief,tiles:{[key]:{...manifest.tiles[key],count:0}}});
+  };
+  try {
+    await loadAvailable('panel','with-relief',viewport,.5,()=>{},createTileStore(),'fallback');
+    assert.ok(urls.includes('/precomputed/relief/declared/manifest.json'));
+    assert.ok(!urls.includes('/precomputed/relief/fallback/manifest.json'));
+
+    await loadAvailable('panel','legacy',viewport,.5,()=>{},createTileStore(),'fallback');
+    assert.ok(urls.includes('/precomputed/relief/fallback/manifest.json'));
+  } finally { globalThis.fetch=original; }
+});
+
 test('missing data is not confused with a processed tile with no detections', async () => {
   const original=globalThis.fetch;
   globalThis.fetch=async (url)=>String(url).endsWith('manifest.json') ? Response.json({...manifest,tiles:{}}) : Response.json({type:'FeatureCollection',features:[]});

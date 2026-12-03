@@ -11,6 +11,10 @@ import { estimateSolar } from './client-solar';
 import { attachRelief, onRoofs, toFootprints, toPhoto, type ReliefProperties } from './client-relief';
 import { roofForDisplay } from './roof-display';
 
+const EMPTY_COVERAGE: FeatureCollection<Polygon> = { type: 'FeatureCollection', features: [] };
+type ModelCoverage = { panelId: string; roofId: string; geometry: FeatureCollection<Polygon>; relief?: string | null };
+const metric = (value: number | null, unit: string) => value === null ? '미계산' : `${value.toLocaleString('ko-KR')} ${unit}`;
+
 export default function Workspace({ vworldEnabled }: { vworldEnabled: boolean }) {
   const [target, setTarget] = useState<MapPosition>(INITIAL_POSITION);
   const [viewport, setViewport] = useState<Viewport | null>(null);
@@ -22,7 +26,9 @@ export default function Workspace({ vworldEnabled }: { vworldEnabled: boolean })
   const [roofModels, setRoofModels] = useState<PrecomputedModel[]>([]);
   const [selectedRoofModel, setSelectedRoofModel] = useState('');
   const [modelError, setModelError] = useState('');
-  const [coverage, setCoverage] = useState<FeatureCollection<Polygon>>({type:'FeatureCollection',features:[]});
+  const [modelCoverage, setModelCoverage] = useState<ModelCoverage | null>(null);
+  const activeCoverage = modelCoverage?.panelId === selectedModel && modelCoverage.roofId === selectedRoofModel ? modelCoverage : null;
+  const coverage = activeCoverage?.geometry ?? EMPTY_COVERAGE;
   const [notice, setNotice] = useState('분석할 위치와 범위를 선택하세요.');
   const [busy, setBusy] = useState(false);
   const [analysis, setAnalysis] = useState<AnalysisResult | null>(null);
@@ -35,8 +41,8 @@ export default function Workspace({ vworldEnabled }: { vworldEnabled: boolean })
   const [store] = useState(createTileStore);
   const panelLoader = useMemo(() => selectedModel ? createPreviewLoader('panel', selectedModel, store) : null, [selectedModel, store]);
   const roofLoader = useMemo(() => selectedRoofModel ? createPreviewLoader('roof', selectedRoofModel, store) : null, [selectedRoofModel, store]);
-  // The relief layer depends only on the map, so the latest one serves every model.
-  const [reliefLayer, setReliefLayer] = useState('');
+  const [fallbackRelief, setFallbackRelief] = useState('');
+  const reliefLayer = activeCoverage?.relief ?? fallbackRelief;
   const reliefLoader = useMemo(() => reliefLayer ? createPreviewLoader('relief', reliefLayer, store) : null, [reliefLayer, store]);
   const [reliefBuildings, setReliefBuildings] = useState<RoofFeature[]>([]);
   const [visibility, setVisibility] = useState(DEFAULT_LAYERS);
@@ -49,29 +55,31 @@ export default function Workspace({ vworldEnabled }: { vworldEnabled: boolean })
   const visibleRoofs = useMemo(() => onRoofs({type:'FeatureCollection', features:onFootprints ? toFootprints(displayRoofs) : displayRoofs}, .05), [displayRoofs, onFootprints]);
   const shownAnalysis = useMemo(() => analysis && {...analysis, available_roofs:onRoofs({type:'FeatureCollection', features:(f => onFootprints ? f : toPhoto(f))(analysis.available_roofs.features as Feature<Polygon | MultiPolygon, ReliefProperties>[])}, .1)}, [analysis, onFootprints]);
   const [resultSettings, setResultSettings] = useState<string | null>(null);
-  const currentSettings = JSON.stringify({ viewport, panelThreshold, selectedModel, selectedRoofModel, reliefLayer });
+  const analysisSettings = { viewport, panelThreshold, selectedModel, selectedRoofModel };
+  const currentSettings = JSON.stringify({ ...analysisSettings, reliefLayer });
   const activeRequest = useRef(0);
   const [showCoverage, setShowCoverage] = useState(true);
   useEffect(() => () => { activeRequest.current++; }, []);
   useEffect(() => {
     let cancelled = false;
-    // Without a relief layer, roofs and panels are shown uncorrected.
-    readModels('relief').then((layers) => { if (!cancelled) setReliefLayer(layers[layers.length - 1]?.id ?? ''); }).catch(() => {});
+    // Older roof catalogs may omit the relief layer. Prefer the NGII footprints in that case.
+    readModels('relief').then((layers) => {
+      if (!cancelled) setFallbackRelief((layers.find((layer) => layer.id === 'relief-ngii') ?? layers.at(-1))?.id ?? '');
+    }).catch(() => {});
     Promise.all([readModels('panel'), readModels('roof')]).then(([available, roofs]) => {
       if (cancelled) return;
       setModels(available);
       setSelectedModel(available[0]?.id ?? '');
       setRoofModels(roofs);
-      setSelectedRoofModel(roofs[0]?.id ?? '');
+      setSelectedRoofModel((roofs.find((roof) => roof.id === 'model-relief-ngii') ?? roofs[0])?.id ?? '');
     }).catch((error) => { if (!cancelled) setModelError(error instanceof Error ? error.message : '모델 목록을 불러오지 못했습니다.'); });
     return () => { cancelled = true; };
   }, []);
   useEffect(() => {
     let cancelled = false;
-    setCoverage({type:'FeatureCollection',features:[]});
     setModelError('');
     if (selectedModel && selectedRoofModel) void Promise.all([cachedManifest(store, 'panel', selectedModel), cachedManifest(store, 'roof', selectedRoofModel)]).then(([panel, roof]) => {
-      if (!cancelled) setCoverage(coverageGeometry(panel, roof));
+      if (!cancelled) setModelCoverage({ panelId: selectedModel, roofId: selectedRoofModel, geometry: coverageGeometry(panel, roof), relief: roof.relief });
     }).catch((error) => { if (!cancelled) setModelError(error instanceof Error ? error.message : '분석 가능 영역을 불러오지 못했습니다.'); });
     return () => { cancelled = true; };
   }, [selectedModel, selectedRoofModel, store]);
@@ -81,6 +89,7 @@ export default function Workspace({ vworldEnabled }: { vworldEnabled: boolean })
     setPreviewMinimum(0.05);
   }, [panelLoader]);
   useEffect(() => { setPreviewRoofs([]); setRoofPreviewError(''); }, [roofLoader]);
+  useEffect(() => { setReliefBuildings([]); }, [reliefLoader]);
   useEffect(() => {
     let cancelled = false;
     if (!panelLoader || !viewport) return;
@@ -115,14 +124,13 @@ export default function Workspace({ vworldEnabled }: { vworldEnabled: boolean })
   }, [roofLoader, viewport]);
   async function startAnalysis() {
     const sequence = ++activeRequest.current;
-    const requestedSettings = currentSettings;
     setBusy(true); setNotice('사전 추론 결과를 확인하는 중입니다.');
     try {
       if (!viewport) throw new Error('지도 화면이 준비될 때까지 기다려 주세요.');
       if (!selectedModel) throw new Error('사용할 사전 추론 모델이 없습니다.');
       if (!selectedRoofModel) throw new Error('사용할 사전 추론 옥상 모델이 없습니다.');
       const progress = (message: string) => { if (sequence === activeRequest.current) setNotice(message); };
-      const { panels, roofs, reliefBuildings: leaning, panelManifest: manifest, roofManifest, coverage: analyzedCoverage, processed, partial } = await loadAvailable(selectedModel,selectedRoofModel,viewport,panelThreshold,progress,store,reliefLayer || undefined);
+      const { panels, roofs, reliefBuildings: leaning, panelManifest: manifest, roofManifest, coverage: analyzedCoverage, processed, partial } = await loadAvailable(selectedModel,selectedRoofModel,viewport,panelThreshold,progress,store,fallbackRelief || undefined);
       // A fully covered viewport needs no clipping to the processed tiles.
       // Areas and shading are computed on the building footprints, so roofs and panels seen
       // on leaning buildings are first moved back onto them.
@@ -132,7 +140,8 @@ export default function Workspace({ vworldEnabled }: { vworldEnabled: boolean })
       result.models.roof=roofManifest.model;
       result.warnings.unshift(`패널은 사전 추론 결과입니다. 영상 촬영일 ${manifest.imagery_observed_at ?? '미상'} · 결과 갱신 ${manifest.updated_at?.slice(0,10) ?? '미상'}.`);
       if (partial) result.warnings.unshift(`화면 중 두 모델의 결과가 있는 ${processed}개 타일만 분석했습니다. 미분석 영역은 합계에 포함되지 않습니다.`);
-      setAnalysis(result); setResultSettings(requestedSettings);
+      setAnalysis(result);
+      setResultSettings(JSON.stringify({ ...analysisSettings, reliefLayer: roofManifest.relief ?? fallbackRelief }));
       setNotice(partial ? `화면 일부를 분석했습니다. (${processed}개 타일)` : '패널과 옥상의 사전 추론 결과를 적용했습니다.');
     } catch (error) {
       if (sequence === activeRequest.current) setNotice(error instanceof Error ? error.message : '분석에 실패했습니다.');
@@ -223,12 +232,17 @@ export default function Workspace({ vworldEnabled }: { vworldEnabled: boolean })
                 <p role="status" className="notice-active">{notice}</p>
                 {analysis && resultSettings !== currentSettings && <p>설치 후보와 발전량은 이전 화면 범위와 설정을 기준으로 합니다. 현재 설정을 적용하려면 다시 분석해 주세요.</p>}
                 {analysis && <div><h3>분석 구역 합계</h3>
-                  <p>{analysis.totals.availableAreaM2 == null ? '설치 후보 미계산' : `설치 후보 ${analysis.totals.availableAreaM2.toLocaleString()}㎡`} · {analysis.totals.panelAreaM2 == null ? '음영 고려 배치 미계산' : `음영 고려 패널 면적 ${analysis.totals.panelAreaM2.toLocaleString()}㎡`} · {analysis.totals.capacityKw == null ? '용량 미계산' : `${analysis.totals.capacityKw.toLocaleString()} kW`} · {analysis.totals.annualEnergyKwh == null ? '발전량 미계산' : `${analysis.totals.annualEnergyKwh.toLocaleString()} kWh/년`}</p>
+                  <p>설치 후보 {metric(analysis.totals.availableAreaM2, '㎡')} · 음영 고려 패널 {metric(analysis.totals.panelAreaM2, '㎡')} · 용량 {metric(analysis.totals.capacityKw, 'kW')} · 발전량 {metric(analysis.totals.annualEnergyKwh, 'kWh/년')}</p>
                   {(analysis.excluded.availableAreaM2 > 0 || analysis.excluded.annualEnergyKwh > 0) && <p>합계는 계산된 건물만 더한 값입니다. 미계산 건물 제외: 설치 후보 {analysis.excluded.availableAreaM2}개 · 패널 면적·용량·발전량 {analysis.excluded.annualEnergyKwh}개.</p>}
-                  <p>설치 후보는 1×2m 패널을 한 장부터 배치한 면적입니다. 음영 고려 패널 면적에는 이 배치에서 연간 일사량 기준을 통과한 패널만 포함됩니다.</p>
-                  <h3>건물별 분석 결과</h3>
-                  {analysis.warnings.map((warning, index) => <p key={index}>{warning}</p>)}
-                  {analysis.summaries.length === 0 ? <p>분석 대상 건물이 없습니다.</p> : analysis.summaries.map((building) => <p key={building.buildingId}>{building.name} · {building.availableAreaM2 == null ? '설치 후보 미계산' : `설치 후보 ${building.availableAreaM2.toLocaleString()}㎡`} · {building.panelAreaM2 == null ? '패널 면적 미계산' : `패널 ${building.panelAreaM2.toLocaleString()}㎡`} · {building.capacityKw == null ? '용량 미계산' : `${building.capacityKw.toLocaleString()} kW`} · {building.annualEnergyKwh == null ? '발전량 미계산' : `${building.annualEnergyKwh.toLocaleString()} kWh/년`}</p>)}
+                  {analysis.summaries.length === 0 ? <p>분석 대상 건물이 없습니다.</p> : <details className="analysis-details">
+                    <summary>건물별 결과 ({analysis.summaries.length.toLocaleString('ko-KR')}동)</summary>
+                    {analysis.summaries.map((building) => <p key={building.buildingId}>{building.name} · 설치 후보 {metric(building.availableAreaM2, '㎡')} · 음영 고려 패널 {metric(building.panelAreaM2, '㎡')} · 용량 {metric(building.capacityKw, 'kW')} · 발전량 {metric(building.annualEnergyKwh, 'kWh/년')}</p>)}
+                  </details>}
+                  <details className="analysis-details">
+                    <summary>분석 기준 및 안내</summary>
+                    <p>설치 후보는 1×2m 패널을 한 장부터 배치한 면적입니다. 음영 고려 패널 면적에는 연간 일사량 기준을 통과한 패널만 포함합니다.</p>
+                    {analysis.warnings.map((warning) => <p key={warning}>{warning}</p>)}
+                  </details>
                 </div>}
               </div>
             </div>

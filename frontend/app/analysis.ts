@@ -1,8 +1,15 @@
-import type { FeatureCollection, Geometry } from 'geojson';
+import type { FeatureCollection, Geometry, MultiPolygon, Polygon } from 'geojson';
+import type { BuildingInfo } from './vworld-map';
 
-export type Summary = { buildingId: string; name: string; availableAreaM2: number | null; panelAreaM2: number | null; capacityKw: number | null; annualEnergyKwh: number | null; heightSource: string };
+export type Summary = BuildingInfo & { buildingId: string; roofAreaM2: number | null; availableAreaM2: number | null; panelAreaM2: number | null; capacityKw: number | null; annualEnergyKwh: number | null };
+
+// 2026 residential support programme's 3 kW total project cost cap, before subsidies.
+export const INSTALLATION_COST_SOURCE = 'https://www.yeongjong.go.kr/main/content/view.do?sn=941';
+export const estimateInstallationCost = (capacityKw: number | null): number | null =>
+  capacityKw === null ? null : Math.round(capacityKw * 4_541_000 / 3);
+
 export type AnalysisResult = {
-  buildings: FeatureCollection<Geometry>;
+  buildings: FeatureCollection<Polygon | MultiPolygon, Summary>;
   existing_panels: FeatureCollection<Geometry>;
   available_roofs: FeatureCollection<Geometry>;
   summaries: Summary[];
