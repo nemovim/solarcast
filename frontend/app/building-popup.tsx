@@ -1,11 +1,12 @@
 import { Box, X } from 'lucide-react';
 import type { RefObject } from 'react';
-import { DEFAULT_ELECTRICITY_SAVINGS_RATE, estimateInstallationCost, estimatePaybackYears, INSTALLATION_COST_SOURCE, type Summary } from './analysis';
+import { DEFAULT_ELECTRICITY_SAVINGS_RATE, ELECTRICITY_SAVINGS_RATE_SOURCE, estimateAnnualElectricitySavings, estimateInstallationCost, estimatePaybackYears, INSTALLATION_COST_SOURCE, RESIDENTIAL_INSTALLATION_COST_WON, type Summary } from './analysis';
 import { DEMO_BUILDING, LAYER_COLORS } from './demo-building';
 import type { BuildingInfo } from './vworld-map';
 
 const metricNumber = new Intl.NumberFormat('ko-KR');
 const paybackNumber = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 1 });
+const wonNumber = new Intl.NumberFormat('ko-KR', { maximumFractionDigits: 0 });
 
 function Metric({ label, value, unit, color, formatter = metricNumber }: {
   label: string; value: number | null; unit: string; color?: string; formatter?: Intl.NumberFormat;
@@ -27,11 +28,17 @@ export default function BuildingPopup({ selection, summary, roofAreaLimit, savin
 }) {
   const actual = selection === 'demo' ? null : selection;
   const result = actual ? summary : DEMO_BUILDING;
+  const partial = summary?.partiallyAnalyzed ?? false;
+  const wholeExisting = summary?.areaLimit?.wholeExistingPanelAreaM2;
+  const extraExistingOutside = partial && wholeExisting !== undefined && wholeExisting !== summary?.existingPanelAreaM2;
   const installationCost = estimateInstallationCost(result?.capacityKw ?? null);
+  const annualSavings = estimateAnnualElectricitySavings(result?.annualEnergyKwh ?? null, savingsRate);
   const paybackYears = estimatePaybackYears(installationCost, result?.annualEnergyKwh ?? null, savingsRate);
   let note = '고정된 시연 데이터입니다.';
   if (summary) {
-    note = '전체 면적은 건물 외곽선으로 추정한 수평 면적입니다. 나머지 면적은 분석 범위 기준입니다.';
+    note = partial
+      ? '건물 일부 분석 · 설치 면적과 발전량은 화면과 사전 추론 범위가 겹치는 부분의 결과입니다.'
+      : '옥상 전체 면적은 건물 외곽선으로 추정한 수평 면적입니다.';
   } else if (actual) {
     note = actual.heightM > 0 ? '이 건물의 분석 결과가 아직 없어요.' : '지도를 움직이거나 화면의 건물을 직접 눌러 주세요.';
   }
@@ -50,11 +57,9 @@ export default function BuildingPopup({ selection, summary, roofAreaLimit, savin
         <dl className="building-metrics" aria-label="옥상 면적과 패널 배치">
           <Metric label="옥상 전체 면적 (추정)" value={result.totalRoofAreaM2} unit="㎡" color={LAYER_COLORS.buildings} />
           {summary && <Metric label="탐지 옥상 면적" value={summary.roofAreaM2} unit="㎡" color={LAYER_COLORS.roofs} />}
-          <Metric label="기존 패널 면적" value={result.existingPanelAreaM2} unit="㎡" color={LAYER_COLORS.panels} />
-          {summary && roofAreaLimit !== null && <>
-            <Metric label="건물 전체 기존 패널 면적" value={summary.areaLimit?.wholeExistingPanelAreaM2 ?? null} unit="㎡" color={LAYER_COLORS.panels} />
-            <Metric label={`신규 설치 면적 한도 (${roofAreaLimit.toLocaleString('ko-KR', { style: 'percent' })} 적용)`} value={summary.areaLimit?.remainingAreaM2 ?? null} unit="㎡" />
-          </>}
+          <Metric label={partial ? '기존 패널 면적 (분석 범위)' : '기존 패널 면적'} value={result.existingPanelAreaM2} unit="㎡" color={LAYER_COLORS.panels} />
+          {extraExistingOutside && <Metric label="기존 패널 면적 (건물 전체)" value={wholeExisting} unit="㎡" color={LAYER_COLORS.panels} />}
+          {summary && roofAreaLimit !== null && <Metric label={`신규 설치 면적 한도 (${roofAreaLimit.toLocaleString('ko-KR', { style: 'percent' })} 적용)`} value={summary.areaLimit?.remainingAreaM2 ?? null} unit="㎡" />}
           <Metric label="신규 설치 후보 면적" value={result.availableAreaM2} unit="㎡" color={LAYER_COLORS.available} />
           <Metric label="음영 고려 패널 면적" value={result.panelAreaM2} unit="㎡" color={LAYER_COLORS.qualified} />
           {summary && roofAreaLimit !== null && <Metric label="상한 반영 최종 배치 면적" value={summary.finalPanelAreaM2} unit="㎡" color={LAYER_COLORS.final} />}
@@ -69,6 +74,7 @@ export default function BuildingPopup({ selection, summary, roofAreaLimit, savin
           <Metric label="설치 용량" value={result.capacityKw} unit="kW" />
           <Metric label="예상 연간 발전량" value={result.annualEnergyKwh} unit="kWh/년" />
           <Metric label="예상 설치비" value={installationCost} unit="원" />
+          <Metric label="예상 연간 전기요금 절약액" value={annualSavings} unit="원/년" formatter={wonNumber} />
           <Metric label="예상 설치비 회수기간" value={paybackYears} unit="년" formatter={paybackNumber} />
         </dl>
       </>}
@@ -80,8 +86,8 @@ export default function BuildingPopup({ selection, summary, roofAreaLimit, savin
             onSavingsRateChange(Number.isFinite(rate) ? rate : null);
           }} /> 원/kWh</span>
         </label>
-        <p id="payback-assumptions" className="building-cost-note">기본값 {DEFAULT_ELECTRICITY_SAVINGS_RATE}원/kWh는 예시입니다. 실제 절감액은 <a href="https://kesis.keei.re.kr/pdfOpen.es?bid=0047&list_no=1060&seq=2#page=169" target="_blank" rel="noreferrer">계약 종류와 사용량 구간</a>에 따라 달라집니다. 발전량 전량 자가소비 가정 · 보조금 및 유지비 미반영</p>
-        <p className="building-cost-note">설치비는 <a href={INSTALLATION_COST_SOURCE} target="_blank" rel="noreferrer">2026 주택지원 3kW 사업비 상한</a> 기준으로 환산</p>
+        <p id="payback-assumptions" className="building-cost-note">기본 단가 {DEFAULT_ELECTRICITY_SAVINGS_RATE}원/kWh는 주택용 평균 판매단가입니다. 절약액은 발전량을 전부 직접 쓰는 경우로 추정합니다. <a href={ELECTRICITY_SAVINGS_RATE_SOURCE} target="_blank" rel="noreferrer">한전 2025년 통계</a></p>
+        <p className="building-cost-note">설치비는 3kW당 {wonNumber.format(RESIDENTIAL_INSTALLATION_COST_WON)}원을 용량에 비례해 환산합니다. 보조금과 유지비는 반영하지 않습니다. <a href={INSTALLATION_COST_SOURCE} target="_blank" rel="noreferrer">2026 주택지원 사업비 상한</a></p>
       </>}
     </section>
   );

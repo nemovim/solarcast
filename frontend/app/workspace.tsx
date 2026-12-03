@@ -200,9 +200,16 @@ export default function Workspace({ vworldEnabled }: { vworldEnabled: boolean })
             <div className="module-heading flex items-center justify-between gap-2">
               <h2 id="settings-heading" className="flex items-center gap-2"><ScanLine size={18} aria-hidden="true" /> 분석 설정</h2>
             </div>
+            <div className="settings-action">
+              <button type="button" className="start-button flex w-full items-center justify-between gap-2" disabled={busy} onClick={startAnalysis}>
+                <span className="flex items-center gap-2"><SunDim size={20} aria-hidden="true" /> 분석 시작</span><ArrowUpRight size={18} aria-hidden="true" />
+              </button>
+              <p role="status" className="notice-active">{notice}</p>
+              {analysis && resultSettings !== currentSettings && <p>현재 화면과 설정으로 다시 분석해 주세요.</p>}
+            </div>
 
             <div className="settings-body">
-              <fieldset><legend>분석 범위</legend><p>선택한 패널·옥상 모델이 모두 처리한 영역만 분석합니다. {showCoverage ? '노란 격자로 처리된 영역을 표시합니다.' : '지도 레이어에서 처리 영역 격자를 켤 수 있습니다.'}</p><p>미분석 영역은 결과와 합계에 포함되지 않습니다.</p></fieldset>
+              <fieldset><legend>분석 범위</legend><p>화면에서 패널·옥상 모델이 모두 처리한 영역을 분석합니다. 건물 전체의 설치 면적과 발전량을 보려면 옥상 전체를 화면에 넣어 주세요.</p></fieldset>
 
               <fieldset>
                 <legend><label htmlFor="panel-model">패널 탐지 모델</label></legend>
@@ -249,19 +256,13 @@ export default function Workspace({ vworldEnabled }: { vworldEnabled: boolean })
                 {previewError && <p role="status">패널 미리보기: {previewError}</p>}
               </fieldset>
 
-              <div className="start-area">
-                <button type="button" className="start-button flex w-full items-center justify-between gap-2" disabled={busy} onClick={startAnalysis}>
-                  <span className="flex items-center gap-2"><SunDim size={20} aria-hidden="true" /> 분석 시작</span><ArrowUpRight size={18} aria-hidden="true" />
-                </button>
-                <p role="status" className="notice-active">{notice}</p>
-                {analysis && resultSettings !== currentSettings && <p>설치 후보와 발전량은 이전 화면 범위와 설정을 기준으로 합니다. 현재 설정을 적용하려면 다시 분석해 주세요.</p>}
-                {analysis && <div><h3>분석 구역 합계</h3>
+              {analysis && <div className="analysis-results"><h3>분석 구역 합계</h3>
                   <p><span style={{ color: LAYER_COLORS.available }}>설치 후보 {metric(analysis.totals.availableAreaM2, '㎡')}</span> · <span style={{ color: LAYER_COLORS.qualified }}>음영 고려 패널 {metric(analysis.totals.panelAreaM2, '㎡')}</span> · 용량 {metric(analysis.totals.capacityKw, 'kW')} · 발전량 {metric(analysis.totals.annualEnergyKwh, 'kWh/년')}</p>
                   {limitsApplied && <p style={{ color: LAYER_COLORS.final }}>상한 반영 최종 배치 {metric(analysis.totals.finalPanelAreaM2, '㎡')}</p>}
                   {(analysis.excluded.availableAreaM2 > 0 || analysis.excluded.annualEnergyKwh > 0) && <p>합계는 계산된 건물만 더한 값입니다. 미계산 건물은 설치 후보 {analysis.excluded.availableAreaM2}동, 음영 고려 패널 {analysis.excluded.panelAreaM2}동, 용량·발전량 {analysis.excluded.annualEnergyKwh}동입니다.</p>}
                   {analysis.summaries.length === 0 ? <p>분석 대상 건물이 없습니다.</p> : <details className="analysis-details">
                     <summary>건물별 결과 ({analysis.summaries.length.toLocaleString('ko-KR')}동)</summary>
-                    {analysis.summaries.map((building) => <p key={building.buildingId}>{building.name} · <span style={{ color: LAYER_COLORS.available }}>설치 후보 {metric(building.availableAreaM2, '㎡')}</span> · <span style={{ color: LAYER_COLORS.qualified }}>음영 고려 패널 {metric(building.panelAreaM2, '㎡')}</span>{limitsApplied && <> · <span style={{ color: LAYER_COLORS.final }}>최종 배치 {metric(building.finalPanelAreaM2, '㎡')}</span></>} · 용량 {metric(building.capacityKw, 'kW')} · 발전량 {metric(building.annualEnergyKwh, 'kWh/년')}</p>)}
+                    {analysis.summaries.map((building) => <p key={building.buildingId}>{building.name}{building.partiallyAnalyzed && ' (일부 분석)'} · <span style={{ color: LAYER_COLORS.available }}>설치 후보 {metric(building.availableAreaM2, '㎡')}</span> · <span style={{ color: LAYER_COLORS.qualified }}>음영 고려 패널 {metric(building.panelAreaM2, '㎡')}</span>{limitsApplied && <> · <span style={{ color: LAYER_COLORS.final }}>최종 배치 {metric(building.finalPanelAreaM2, '㎡')}</span></>} · 용량 {metric(building.capacityKw, 'kW')} · 발전량 {metric(building.annualEnergyKwh, 'kWh/년')}</p>)}
                   </details>}
                   <details className="analysis-details">
                     <summary>분석 기준 및 안내</summary>
@@ -269,8 +270,7 @@ export default function Workspace({ vworldEnabled }: { vworldEnabled: boolean })
                     {limitsApplied && <p>상한 적용 시 해당 후보를 발전량이 큰 순서로 골라 신규 설치 면적 한도까지 배치합니다. 용량과 발전량은 이 최종 배치 기준입니다.</p>}
                     {analysis.warnings.map((warning) => <p key={warning}>{warning}</p>)}
                   </details>
-                </div>}
-              </div>
+              </div>}
             </div>
           </section>
         </div>

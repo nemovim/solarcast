@@ -9,6 +9,7 @@ type AreaLimit = { wholeExistingPanelAreaM2: number; remainingAreaM2: number };
 export type Summary = BuildingInfo & {
   buildingId: string;
   totalRoofAreaM2: number;
+  partiallyAnalyzed: boolean;
   roofAreaM2: number | null;
   existingPanelAreaM2: number;
   availableAreaM2: number | null;
@@ -19,19 +20,27 @@ export type Summary = BuildingInfo & {
   annualEnergyKwh: number | null;
 };
 
-// 2026 residential support programme's 3 kW total project cost cap, before subsidies.
-export const INSTALLATION_COST_SOURCE = 'https://www.yeongjong.go.kr/main/content/view.do?sn=941';
+// The ministry's 2026 residential programme caps the mainland total at ₩4,541,000 for 3 kW.
+export const INSTALLATION_COST_SOURCE = 'https://www.mcee.go.kr/home/web/board/read.do?boardId=1849960&boardMasterId=39&menuId=10524';
+export const RESIDENTIAL_INSTALLATION_COST_WON = 4_541_000;
 export const estimateInstallationCost = (capacityKw: number | null): number | null =>
-  capacityKw === null ? null : Math.round(capacityKw * 4_541_000 / 3);
+  capacityKw === null ? null : Math.round(capacityKw * RESIDENTIAL_INSTALLATION_COST_WON / 3);
 
-// Editable scenario input, not a tariff.
-export const DEFAULT_ELECTRICITY_SAVINGS_RATE = 150;
+// Annual nationwide residential average sales price published by KEPCO for 2025.
+export const DEFAULT_ELECTRICITY_SAVINGS_RATE = 158.97;
+export const ELECTRICITY_SAVINGS_RATE_SOURCE = 'https://www.kepco.co.kr/home/esg/esgdata/entire/conts.do';
 export const MIN_UNSHADED_IRRADIATION_RATIO = 0.7;
 
+export function estimateAnnualElectricitySavings(annualEnergyKwh: number | null, savingsRate: number | null): number | null {
+  if (annualEnergyKwh === null || savingsRate === null || annualEnergyKwh < 0 || savingsRate < 0) return null;
+  const savings = annualEnergyKwh * savingsRate;
+  return Number.isFinite(savings) ? savings : null;
+}
+
 export function estimatePaybackYears(installationCost: number | null, annualEnergyKwh: number | null, savingsRate: number | null): number | null {
-  if (installationCost === null || annualEnergyKwh === null || savingsRate === null) return null;
-  if (installationCost <= 0 || annualEnergyKwh <= 0 || savingsRate <= 0) return null;
-  const years = installationCost / (annualEnergyKwh * savingsRate);
+  const savings = estimateAnnualElectricitySavings(annualEnergyKwh, savingsRate);
+  if (installationCost === null || installationCost <= 0 || savings === null || savings === 0) return null;
+  const years = installationCost / savings;
   return Number.isFinite(years) && years > 0 ? years : null;
 }
 

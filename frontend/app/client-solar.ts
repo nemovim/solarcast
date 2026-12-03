@@ -360,6 +360,7 @@ export async function estimateSolar(viewport: Viewport, panels: PanelFeature[], 
     const summary: Summary={
       buildingId:building.id,name:building.name,heightM:building.height,heightSource:building.source,
       totalRoofAreaM2:cellAreaM2(footprintCells),
+      partiallyAnalyzed:roiCells < footprintCells,
       roofAreaM2:roofCells ? cellAreaM2(roofCells) : null,
       existingPanelAreaM2:cellAreaM2(existingPanelCells),
       availableAreaM2:null,panelAreaM2:null,finalPanelAreaM2:null,capacityKw:null,annualEnergyKwh:null,

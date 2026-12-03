@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import type { Feature, Polygon } from 'geojson';
 import { area as geodesicArea } from '@turf/turf';
 import { annualYield, buildSky, estimateSolar, horizonProfile } from '../app/client-solar';
-import { estimateInstallationCost, estimatePaybackYears, NAJU_FLAT_ROOF_AREA_LIMIT } from '../app/analysis';
+import { DEFAULT_ELECTRICITY_SAVINGS_RATE, estimateAnnualElectricitySavings, estimateInstallationCost, estimatePaybackYears, NAJU_FLAT_ROOF_AREA_LIMIT } from '../app/analysis';
 import type { Viewport } from '../app/map-panel';
 import { worldCoordinate, worldPixel, extent } from '../app/client-imagery';
 
@@ -104,6 +104,8 @@ test('footprint estimate includes panel exclusion and neighboring shadows', asyn
     const partial = await estimateSolar(viewport,[panel as never],roofs,()=>{},coverage);
     const clipped = partial.summaries.find((b)=>b.name==='대상')!;
     assert.equal(clipped.totalRoofAreaM2,target.totalRoofAreaM2);
+    assert.equal(target.partiallyAnalyzed, false);
+    assert.equal(clipped.partiallyAnalyzed, true);
     assert.ok(clipped.roofAreaM2! < target.roofAreaM2!);
     assert.equal(clipped.existingPanelAreaM2,6);
     assert.ok(clipped.availableAreaM2! < baseline.availableAreaM2!);
@@ -229,6 +231,9 @@ test('installation cost scales from the published reference and preserves an unc
 });
 
 test('payback uses annual electricity savings and requires a positive estimate', () => {
+  assert.equal(estimateAnnualElectricitySavings(4_000, DEFAULT_ELECTRICITY_SAVINGS_RATE), 635_880);
+  assert.equal(estimateAnnualElectricitySavings(0, DEFAULT_ELECTRICITY_SAVINGS_RATE), 0);
+  assert.equal(estimateAnnualElectricitySavings(null, DEFAULT_ELECTRICITY_SAVINGS_RATE), null);
   assert.equal(estimatePaybackYears(4_500_000, 3_000, 150), 10);
   assert.equal(estimatePaybackYears(4_500_000, 3_000, 300), 5);
   assert.equal(estimatePaybackYears(4_500_000, 0, 150), null);
