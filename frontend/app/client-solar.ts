@@ -2,19 +2,28 @@ import * as turf from '@turf/turf';
 import * as SunCalc from 'suncalc';
 import type { Feature, FeatureCollection, MultiPolygon, Polygon } from 'geojson';
 import type { Viewport } from './map-panel';
-import { MIN_UNSHADED_IRRADIATION_RATIO, type AnalysisResult, type Summary } from './analysis';
+import { ANALYSIS_METRICS, MIN_UNSHADED_IRRADIATION_RATIO, type AnalysisResult, type Summary } from './analysis';
 import type { BuildingInfo, BuildingCollection } from './vworld-map';
 import { extent } from './client-imagery';
 import type { PanelFeature, RoofFeature } from './client-precomputed';
-import { reliefOf } from './client-relief';
+import { reliefOf, translate } from './client-relief';
 
 type PolygonFeature = Feature<Polygon | MultiPolygon>;
 type Building = { geometry: PolygonFeature; bbox: number[]; height: number; name: string; id: string; source: BuildingInfo['heightSource'] };
+type RoofAreaLimit = { ratio: number; panelCoverage: FeatureCollection<Polygon> };
 const empty = (): FeatureCollection<Polygon | MultiPolygon> => ({ type:'FeatureCollection', features:[] });
 const boxesOverlap = (a: number[], b: number[]) => a[0] <= b[2] && a[2] >= b[0] && a[1] <= b[3] && a[3] >= b[1];
 function intersection(a: PolygonFeature, b: PolygonFeature): PolygonFeature | null {
   if (!turf.booleanIntersects(a,b)) return null;
   return turf.intersect(turf.featureCollection([a,b])) as PolygonFeature | null;
+}
+
+function mergeCoverage(coverage: FeatureCollection<Polygon>): PolygonFeature | null {
+  return coverage.features.length > 1 ? turf.union(coverage) : coverage.features[0] ?? null;
+}
+
+function fullyCovered(roof: PolygonFeature, coverage: PolygonFeature) {
+  return turf.difference(turf.featureCollection([roof, coverage])) === null;
 }
 
 function direction(geometry: PolygonFeature, lat: number): number {
@@ -91,6 +100,7 @@ function setback(f: Frame, mask: Uint8Array): Uint8Array {
 }
 
 type ModuleRow = { column: number; row: number; count: number };
+type ScoredModule = { column: number; row: number; annual: number };
 
 // Picks the layout with the most modules across the grid offsets, including single modules.
 function layout(f: Frame, usable: Uint8Array): { rows: ModuleRow[]; count: number } {
@@ -120,6 +130,24 @@ function rowGeometry(f: Frame, rows: ModuleRow[], toLonLat: (x: number, y: numbe
     const v0=f.v0+row*CELL, v1=v0+MODULE_V*CELL;
     return [[corner(u0,v0),corner(u1,v0),corner(u1,v1),corner(u0,v1),corner(u0,v0)]];
   })};
+}
+
+// Layout yields row-major order. Keep that order when grouping adjacent modules for the map.
+function moduleRows(modules: ScoredModule[]): ModuleRow[] {
+  const rows: ModuleRow[] = [];
+  for (const { column, row } of modules) {
+    const previous = rows.at(-1);
+    if (previous?.row === row && previous.column + previous.count * MODULE_U === column) previous.count++;
+    else rows.push({ column, row, count: 1 });
+  }
+  return rows;
+}
+
+function bestModules(modules: ScoredModule[], limit: number): ScoredModule[] {
+  if (modules.length <= limit) return modules;
+  if (limit === 0) return [];
+  const best = new Set([...modules].sort((a, b) => b.annual - a.annual).slice(0, limit));
+  return modules.filter((module) => best.has(module));
 }
 
 // Shading uses a horizon profile instead of per-hour shadow polygons. From a module center,
@@ -213,11 +241,14 @@ function convexHull(points: number[][]): number[][] {
   return [...hull,hull[0]];
 }
 
-export async function estimateSolar(viewport: Viewport, panels: PanelFeature[], roofs: RoofFeature[], progress: (s:string)=>void, coverage?: FeatureCollection<Polygon>): Promise<AnalysisResult> {
+export async function estimateSolar(viewport: Viewport, panels: PanelFeature[], roofs: RoofFeature[], progress: (s:string)=>void, coverage?: FeatureCollection<Polygon>, roofAreaLimit?: RoofAreaLimit): Promise<AnalysisResult> {
   extent(viewport); // Validate the entire viewport before working with its intersection.
   const closed=[...viewport,viewport[0]];
   const viewportPolygon=turf.polygon([closed]) as PolygonFeature;
-  const mergedCoverage = coverage ? (coverage.features.length > 1 ? turf.union(coverage) as PolygonFeature | null : coverage.features[0] ?? null) : null;
+  const mergedCoverage = coverage ? mergeCoverage(coverage) : null;
+  const panelCoverage = roofAreaLimit
+    ? (roofAreaLimit.panelCoverage === coverage ? mergedCoverage : mergeCoverage(roofAreaLimit.panelCoverage))
+    : null;
   const roi = coverage ? (mergedCoverage ? intersection(viewportPolygon, mergedCoverage) : null) : viewportPolygon;
   if (!roi) throw new Error('화면에 분석 가능한 사전 추론 영역이 없습니다.');
   const [west,south,east,north] = turf.bbox(roi);
@@ -247,7 +278,14 @@ export async function estimateSolar(viewport: Viewport, panels: PanelFeature[], 
     const [w,s,e,n]=a.bbox, mx=300/kx, my=300/ky, box=[w-mx,s-my,e+mx,n+my];
     return mapped.filter((b,j) => a!==b && boxesOverlap(bounds[j],box));
   });
-  const results: AnalysisResult={ buildings:{type:'FeatureCollection',features:[]},existing_panels:empty(),available_roofs:empty(),qualified_panels:empty(),summaries:[],warnings:[],totals:{availableAreaM2:null,panelAreaM2:null,capacityKw:null,annualEnergyKwh:null},excluded:{availableAreaM2:0,panelAreaM2:0,capacityKw:0,annualEnergyKwh:0},models:{roof:null,panel:'NLR RTMDet-Ins'} };
+  const results: AnalysisResult = {
+    buildings: { type: 'FeatureCollection', features: [] },
+    existing_panels: empty(), available_roofs: empty(), qualified_panels: empty(), final_panels: empty(),
+    roofAreaLimit: roofAreaLimit?.ratio ?? null, summaries: [], warnings: [],
+    totals: { availableAreaM2: null, panelAreaM2: null, finalPanelAreaM2: null, capacityKw: null, annualEnergyKwh: null },
+    excluded: { availableAreaM2: 0, panelAreaM2: 0, finalPanelAreaM2: 0, capacityKw: 0, annualEnergyKwh: 0 },
+    models: { roof: null, panel: 'NLR RTMDet-Ins' },
+  };
   const panelGeometries=panels.map((panel) => { const clip=intersection(panel,roi); return clip ? {...clip,properties:panel.properties} : null; }).filter((p):p is NonNullable<typeof p> => p!==null);
   results.existing_panels.features = panelGeometries;
   if (!monthly) results.warnings.push('일사량 조회 실패: 발전량은 미계산입니다.');
@@ -264,12 +302,12 @@ export async function estimateSolar(viewport: Viewport, panels: PanelFeature[], 
   // Image shift of the roof each part came from, so results can be drawn back on the photo.
   const roofReliefs=roofs.flatMap((roof) => Array(roof.geometry.type === 'Polygon' ? 1 : roof.geometry.coordinates.length).fill(reliefOf(roof)));
   const roofBounds=roofParts.map((roof)=>turf.bbox(turf.polygon(roof)));
-  const panelParts=panelGeometries.flatMap((panel) => panel.geometry.type === 'Polygon' ? [panel.geometry.coordinates] : panel.geometry.coordinates);
+  const panelParts=panels.flatMap((panel) => panel.geometry.type === 'Polygon' ? [panel.geometry.coordinates] : panel.geometry.coordinates);
   const panelBounds=panelParts.map((panel)=>turf.bbox(turf.polygon(panel)));
   const roiParts=roi.geometry.type === 'Polygon' ? [roi.geometry.coordinates] : roi.geometry.coordinates;
   const roiBounds=turf.bbox(roi);
   const toLonLat=(x: number, y: number) => [lon+x/kx, lat+y/ky];
-  let missingRoof=0, lastYield=performance.now();
+  let missingRoof=0, incompleteInventory=0, lastYield=performance.now();
   for (let index=0; index<mapped.length; index++) {
     const building=mapped[index];
     if (!boxesOverlap(building.bbox,roiBounds)) continue;
@@ -287,7 +325,7 @@ export async function estimateSolar(viewport: Viewport, panels: PanelFeature[], 
     const inFootprint=rasterize(frame,footprintParts);
     const inRoi=rasterize(frame,roiParts.map(toUV));
     let footprintCells=0, roiCells=0;
-    for (let i=0;i<inFootprint.length;i++) { footprintCells+=inFootprint[i]; inFootprint[i]&=inRoi[i]; roiCells+=inFootprint[i]; }
+    for (let i=0;i<inFootprint.length;i++) { footprintCells+=inFootprint[i]; roiCells+=inFootprint[i]&inRoi[i]; }
     if (!roiCells) continue;
     // Clip the displayed outline only when the analysis area actually cuts it.
     const footprint=roiCells===footprintCells ? building.geometry : intersection(building.geometry,roi) ?? building.geometry;
@@ -302,20 +340,33 @@ export async function estimateSolar(viewport: Viewport, panels: PanelFeature[], 
     }
     const nearbyPanels = panelParts.filter((_,i)=>near(panelBounds[i]));
     const existing = nearbyPanels.length ? rasterize(frame,nearbyPanels.map(toUV)) : null;
-    let roofCells = 0, existingPanelCells = 0;
+    let roofCells = 0, existingPanelCells = 0, wholeExistingPanelCells = 0;
     for (let i=0;i<usable.length;i++) {
-      const roof = usable[i] & inFootprint[i];
+      const roof = usable[i] & inFootprint[i] & inRoi[i];
       const occupied = (existing?.[i] ?? 0) & inFootprint[i];
       roofCells += roof;
-      existingPanelCells += occupied;
+      wholeExistingPanelCells += occupied;
+      existingPanelCells += occupied & inRoi[i];
       usable[i] = roof & (1 - occupied);
     }
+    // Panel tiles are in photo coordinates, while the building outline is on the ground.
+    const photoRoof = translate(building.geometry, ...relief);
+    const hasWholeInventory = roofAreaLimit && panelCoverage && fullyCovered(building.geometry, panelCoverage)
+      && (photoRoof === building.geometry || fullyCovered(photoRoof, panelCoverage));
+    const budget = hasWholeInventory
+      ? Math.max(0, (footprintCells * roofAreaLimit.ratio - wholeExistingPanelCells) * CELL * CELL)
+      : null;
+    if (roofAreaLimit && budget === null) incompleteInventory++;
     const summary: Summary={
       buildingId:building.id,name:building.name,heightM:building.height,heightSource:building.source,
       totalRoofAreaM2:cellAreaM2(footprintCells),
       roofAreaM2:roofCells ? cellAreaM2(roofCells) : null,
       existingPanelAreaM2:cellAreaM2(existingPanelCells),
-      availableAreaM2:null,panelAreaM2:null,capacityKw:null,annualEnergyKwh:null,
+      availableAreaM2:null,panelAreaM2:null,finalPanelAreaM2:null,capacityKw:null,annualEnergyKwh:null,
+      areaLimit: budget === null ? null : {
+        wholeExistingPanelAreaM2: cellAreaM2(wholeExistingPanelCells),
+        remainingAreaM2: Math.floor(budget * 100) / 100,
+      },
     };
     results.summaries.push(summary);
     results.buildings.features.push({...footprint,properties:summary});
@@ -328,34 +379,35 @@ export async function estimateSolar(viewport: Viewport, panels: PanelFeature[], 
     if (sky) {
       const casters: Caster[]=nearby[index].filter((item)=>item.height>building.height)
         .map((item)=>({rings:localRings.get(item)!,rise:item.height-building.height}));
-      let moduleCount=0, irradiation=0;
-      const qualifiedRows: ModuleRow[] = [];
+      const qualified: ScoredModule[] = [];
       for (const {column,row,count} of placement.rows) {
         const v=frame.v0+(row+MODULE_V/2)*CELL;
-        let run: ModuleRow | undefined;
         for (let i=0;i<count;i++) {
-          const u=frame.u0+(column+(i+.5)*MODULE_U)*CELL;
+          const moduleColumn = column + i * MODULE_U;
+          const u=frame.u0+(moduleColumn+MODULE_U/2)*CELL;
           const [x,y]=fromFrame(frame,u,v), annual=annualYield(sky,horizonProfile(x,y,casters));
           if (annual / sky.global >= MIN_UNSHADED_IRRADIATION_RATIO) {
-            moduleCount++;
-            irradiation += annual;
-            if (run) run.count++;
-            else {
-              run = { column: column + i * MODULE_U, row, count: 1 };
-              qualifiedRows.push(run);
-            }
-          } else {
-            run = undefined;
+            qualified.push({ column: moduleColumn, row, annual });
           }
         }
       }
-      summary.panelAreaM2=moduleCount*MODULE_AREA;
-      summary.capacityKw=Math.round(.4*moduleCount*100)/100;
-      summary.annualEnergyKwh=Math.round(.4*.8*irradiation*10)/10;
-      if (qualifiedRows.length) results.qualified_panels.features.push({
-        type: 'Feature', geometry: rowGeometry(frame, qualifiedRows, toLonLat),
+      summary.panelAreaM2 = qualified.length * MODULE_AREA;
+      const qualifiedGeometry = qualified.length ? rowGeometry(frame, moduleRows(qualified), toLonLat) : null;
+      if (qualifiedGeometry) results.qualified_panels.features.push({
+        type: 'Feature', geometry: qualifiedGeometry,
         properties: { ...placementProperties, areaM2: summary.panelAreaM2 },
       });
+      const final = !roofAreaLimit ? qualified : budget === null ? null : bestModules(qualified, Math.floor(budget / MODULE_AREA));
+      if (final !== null) {
+        summary.finalPanelAreaM2 = final.length * MODULE_AREA;
+        summary.capacityKw = Math.round(.4 * final.length * 100) / 100;
+        const irradiation = final.reduce((total, module) => total + module.annual, 0);
+        summary.annualEnergyKwh = Math.round(.4 * .8 * irradiation * 10) / 10;
+        if (roofAreaLimit && final.length && qualifiedGeometry) results.final_panels.features.push({
+          type: 'Feature', geometry: final === qualified ? qualifiedGeometry : rowGeometry(frame, moduleRows(final), toLonLat),
+          properties: { ...placementProperties, areaM2: summary.finalPanelAreaM2 },
+        });
+      }
     }
     // Yield to the page about every 50 ms rather than per building (timers clamp to ~4 ms).
     if (performance.now()-lastYield>50) {
@@ -365,8 +417,9 @@ export async function estimateSolar(viewport: Viewport, panels: PanelFeature[], 
     }
   }
   if (missingRoof) results.warnings.push(`건물 ${missingRoof}개는 선택한 모델의 옥상 탐지 결과가 없어 계산하지 못했습니다.`);
+  if (incompleteInventory) results.warnings.push(`건물 ${incompleteInventory}개는 전체 옥상의 패널 탐지 범위가 확인되지 않아 상한 적용 배치를 계산하지 않았습니다.`);
   // Totals cover only buildings with a computed value; each total reports how many it excludes.
-  for (const key of ['availableAreaM2','panelAreaM2','capacityKw','annualEnergyKwh'] as const) {
+  for (const key of ANALYSIS_METRICS) {
     const values=results.summaries.map((item)=>item[key]).filter((v): v is number => v !== null);
     results.totals[key]=values.length ? Math.round(values.reduce((sum,v)=>sum+v,0)*100)/100 : null;
     results.excluded[key]=results.summaries.length-values.length;

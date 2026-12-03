@@ -35,16 +35,17 @@ const mapStyle = (vworld: boolean): StyleSpecification => ({
 });
 
 const demoNumber = new Intl.NumberFormat('ko-KR');
-const HIDDEN_DEMO: LayerVisibility = { buildings: false, panels: false, roofs: false, available: false, qualified: false };
+const HIDDEN_DEMO: LayerVisibility = { buildings: false, panels: false, roofs: false, available: false, qualified: false, final: false };
 const ANALYSIS_BUILDINGS = 'analysis-building-footprints';
 const OVERLAY_IDS = {
   roofs: 'analysis-detected_roofs',
   available: 'analysis-available_roofs',
   qualified: 'analysis-qualified_panels',
+  final: 'analysis-final_panels',
   panels: 'analysis-existing_panels',
 } as const;
-const OVERLAYS = ['roofs', 'available', 'qualified', 'panels'] as const;
-const SELECTABLE_LAYERS = [BUILDING_LAYER, ANALYSIS_BUILDINGS, ...[OVERLAY_IDS.available, OVERLAY_IDS.qualified].flatMap((id) => [id, `${id}-3d`])];
+const OVERLAYS = ['roofs', 'available', 'qualified', 'final', 'panels'] as const;
+const SELECTABLE_LAYERS = [BUILDING_LAYER, ANALYSIS_BUILDINGS, ...[OVERLAY_IDS.available, OVERLAY_IDS.qualified, OVERLAY_IDS.final].flatMap((id) => [id, `${id}-3d`])];
 
 function buildingAt(map: MapLibreMap, point: [number, number], analysis: AnalysisResult | null): BuildingInfo | null {
   const layers = SELECTABLE_LAYERS.filter((id) => map.getLayer(id));
@@ -89,6 +90,7 @@ export default function MapPanel({ target, onViewport, visibility, showCoverage,
       roofs: roofsRef.current,
       available: result?.available_roofs ?? EMPTY_BUILDINGS,
       qualified: result?.qualified_panels ?? EMPTY_BUILDINGS,
+      final: result?.final_panels ?? EMPTY_BUILDINGS,
       panels: panelsRef.current,
     };
     for (const overlay of OVERLAYS) {
@@ -99,7 +101,7 @@ export default function MapPanel({ target, onViewport, visibility, showCoverage,
         // Flat on the photo in 2D; with 3D buildings, raised onto the roof heights (baseM/topM).
         const raised = raisedRef.current;
         activeMap.addSource(id, { type: 'geojson', data });
-        activeMap.addLayer({ id, source: id, type: 'fill', layout: { visibility: raised ? 'none' : 'visible' }, paint: { 'fill-color': color, 'fill-opacity': overlay === 'qualified' ? 0.85 : 0.65 } });
+        activeMap.addLayer({ id, source: id, type: 'fill', layout: { visibility: raised ? 'none' : 'visible' }, paint: { 'fill-color': color, 'fill-opacity': overlay === 'qualified' || overlay === 'final' ? 0.85 : 0.65 } });
         activeMap.addLayer({ id: `${id}-3d`, source: id, type: 'fill-extrusion', layout: { visibility: raised ? 'visible' : 'none' },
           paint: { 'fill-extrusion-color': color, 'fill-extrusion-opacity': 0.9, 'fill-extrusion-base': ['coalesce', ['get', 'baseM'], 0], 'fill-extrusion-height': ['coalesce', ['get', 'topM'], 0.3] } });
       }
@@ -377,7 +379,7 @@ export default function MapPanel({ target, onViewport, visibility, showCoverage,
         </div>
       )}
       {!popupOpen && <div className="map-caption absolute left-4 bottom-5" role="status"><Crosshair size={15} aria-hidden="true" /> {viewingDemo ? '시연 건물을 누르면 결과가 열려요' : analysis ? '분석한 건물을 눌러 결과를 확인하세요.' : !vworldEnabled ? '브이월드 미연결 · 기본 지도' : !visibility.buildings ? '3D 건물 레이어가 꺼져 있어요.' : buildingStatusText}</div>}
-      {selection && <BuildingPopup selection={selection} summary={buildingResult} savingsRate={savingsRate} onSavingsRateChange={setSavingsRate} closeButton={closeButton} onClose={closePopup} />}
+      {selection && <BuildingPopup selection={selection} summary={buildingResult} roofAreaLimit={analysis?.roofAreaLimit ?? null} savingsRate={savingsRate} onSavingsRateChange={setSavingsRate} closeButton={closeButton} onClose={closePopup} />}
     </div>
   );
 }

@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties }
 import { ArrowDownRight, ArrowUpRight, CircleHelp, Layers3, MapPin, ScanLine, Sun, SunDim } from 'lucide-react';
 import MapPanel, { INITIAL_POSITION, PLACES, type MapPosition, type Viewport } from './map-panel';
 import { DEFAULT_LAYERS, LAYER_COLORS, LAYERS } from './demo-building';
-import { MIN_UNSHADED_IRRADIATION_RATIO, type AnalysisResult } from './analysis';
+import { MIN_UNSHADED_IRRADIATION_RATIO, NAJU_FLAT_ROOF_AREA_LIMIT, NAJU_ROOF_LIMIT_SOURCE, type AnalysisResult } from './analysis';
 import type { FeatureCollection, Polygon } from 'geojson';
 import { cachedManifest, coverageGeometry, createPreviewLoader, createTileStore, loadAvailable, readModels, type PanelFeature, type RoofFeature, type PrecomputedModel } from './client-precomputed';
 import { estimateSolar } from './client-solar';
@@ -15,6 +15,7 @@ const EMPTY_COVERAGE: FeatureCollection<Polygon> = { type: 'FeatureCollection', 
 type ModelCoverage = { panelId: string; roofId: string; geometry: FeatureCollection<Polygon>; relief?: string | null };
 const metric = (value: number | null, unit: string) => value === null ? '미계산' : `${value.toLocaleString('ko-KR')} ${unit}`;
 const sunlightThreshold = MIN_UNSHADED_IRRADIATION_RATIO.toLocaleString('ko-KR', { style: 'percent' });
+const najuAreaLimit = NAJU_FLAT_ROOF_AREA_LIMIT.toLocaleString('ko-KR', { style: 'percent' });
 
 export default function Workspace({ vworldEnabled }: { vworldEnabled: boolean }) {
   const [target, setTarget] = useState<MapPosition>(INITIAL_POSITION);
@@ -22,6 +23,7 @@ export default function Workspace({ vworldEnabled }: { vworldEnabled: boolean })
   const onViewport = useCallback((next: Viewport) => setViewport((previous) =>
     previous && previous.every((point, i) => point.every((value, j) => Math.abs(value-next[i][j]) < 1e-8)) ? previous : next), []);
   const [panelThreshold, setPanelThreshold] = useState(0.5);
+  const [applyNajuLimit, setApplyNajuLimit] = useState(false);
   const [models, setModels] = useState<PrecomputedModel[]>([]);
   const [selectedModel, setSelectedModel] = useState('');
   const [roofModels, setRoofModels] = useState<PrecomputedModel[]>([]);
@@ -62,10 +64,12 @@ export default function Workspace({ vworldEnabled }: { vworldEnabled: boolean })
       ...analysis,
       available_roofs: align(analysis.available_roofs, .1),
       qualified_panels: align(analysis.qualified_panels, .4),
+      final_panels: align(analysis.final_panels, .7),
     };
   }, [analysis, onFootprints]);
   const [resultSettings, setResultSettings] = useState<string | null>(null);
-  const analysisSettings = { viewport, panelThreshold, selectedModel, selectedRoofModel };
+  const analysisSettings = { viewport, panelThreshold, selectedModel, selectedRoofModel, applyNajuLimit };
+  const limitsApplied = analysis?.roofAreaLimit != null;
   const currentSettings = JSON.stringify({ ...analysisSettings, reliefLayer });
   const activeRequest = useRef(0);
   const [showCoverage, setShowCoverage] = useState(true);
@@ -144,7 +148,8 @@ export default function Workspace({ vworldEnabled }: { vworldEnabled: boolean })
       // A fully covered viewport needs no clipping to the processed tiles.
       // Areas and shading are computed on the building footprints, so roofs and panels seen
       // on leaning buildings are first moved back onto them.
-      const result = await estimateSolar(viewport,toFootprints(attachRelief(panels,leaning)),toFootprints(roofs),progress,partial ? analyzedCoverage : undefined);
+      const roofLimit = applyNajuLimit ? { ratio: NAJU_FLAT_ROOF_AREA_LIMIT, panelCoverage: analyzedCoverage } : undefined;
+      const result = await estimateSolar(viewport,toFootprints(attachRelief(panels,leaning)),toFootprints(roofs),progress,partial ? analyzedCoverage : undefined,roofLimit);
       if (sequence !== activeRequest.current) return;
       result.models.panel=manifest.model;
       result.models.roof=roofManifest.model;
@@ -215,10 +220,19 @@ export default function Workspace({ vworldEnabled }: { vworldEnabled: boolean })
                 {roofPreviewError && <p role="status">옥상 미리보기: {roofPreviewError}</p>}
               </fieldset>
 
+              <fieldset>
+                <legend><label htmlFor="roof-area-limit">설치 면적 상한</label></legend>
+                <select id="roof-area-limit" value={applyNajuLimit ? 'naju' : 'none'} disabled={busy} onChange={(event) => setApplyNajuLimit(event.target.value === 'naju')}>
+                  <option value="none">상한 미적용</option>
+                  <option value="naju">나주 평지붕 {najuAreaLimit}</option>
+                </select>
+                {applyNajuLimit && <p>나주 기준이 적용되는 평지붕으로 범위를 잡아 주세요. 별도 지구단위계획 기준이 있으면 그 기준을 따릅니다. <a className="underline" href={NAJU_ROOF_LIMIT_SOURCE} target="_blank" rel="noreferrer">조례 별표 1-2</a></p>}
+              </fieldset>
+
               <fieldset className="layer-settings">
                 <legend className="flex items-center gap-1.5"><Layers3 size={16} aria-hidden="true" /> 지도 레이어</legend>
                 <div className="layer-grid grid grid-cols-2 gap-2">
-                  {LAYERS.map((layer) => <label key={layer.id} className="layer-option" style={{ '--layer-color': LAYER_COLORS[layer.id] } as CSSProperties}>
+                  {LAYERS.filter((layer) => layer.id !== 'final' || applyNajuLimit || limitsApplied).map((layer) => <label key={layer.id} className="layer-option" style={{ '--layer-color': LAYER_COLORS[layer.id] } as CSSProperties}>
                     <input type="checkbox" name={layer.id} checked={visibility[layer.id]} onChange={(event) => { const checked = event.currentTarget.checked; setVisibility((previous) => ({ ...previous, [layer.id]: checked })); }} /> {layer.name}
                   </label>)}
                   <label className="layer-option" style={{ '--layer-color': '#ffc45a' } as CSSProperties}>
@@ -243,15 +257,16 @@ export default function Workspace({ vworldEnabled }: { vworldEnabled: boolean })
                 {analysis && resultSettings !== currentSettings && <p>설치 후보와 발전량은 이전 화면 범위와 설정을 기준으로 합니다. 현재 설정을 적용하려면 다시 분석해 주세요.</p>}
                 {analysis && <div><h3>분석 구역 합계</h3>
                   <p><span style={{ color: LAYER_COLORS.available }}>설치 후보 {metric(analysis.totals.availableAreaM2, '㎡')}</span> · <span style={{ color: LAYER_COLORS.qualified }}>음영 고려 패널 {metric(analysis.totals.panelAreaM2, '㎡')}</span> · 용량 {metric(analysis.totals.capacityKw, 'kW')} · 발전량 {metric(analysis.totals.annualEnergyKwh, 'kWh/년')}</p>
-                  {(analysis.excluded.availableAreaM2 > 0 || analysis.excluded.annualEnergyKwh > 0) && <p>합계는 계산된 건물만 더한 값입니다. 미계산 건물 제외: 설치 후보 {analysis.excluded.availableAreaM2}개 · 패널 면적·용량·발전량 {analysis.excluded.annualEnergyKwh}개.</p>}
+                  {limitsApplied && <p style={{ color: LAYER_COLORS.final }}>상한 반영 최종 배치 {metric(analysis.totals.finalPanelAreaM2, '㎡')}</p>}
+                  {(analysis.excluded.availableAreaM2 > 0 || analysis.excluded.annualEnergyKwh > 0) && <p>합계는 계산된 건물만 더한 값입니다. 미계산 건물은 설치 후보 {analysis.excluded.availableAreaM2}동, 음영 고려 패널 {analysis.excluded.panelAreaM2}동, 용량·발전량 {analysis.excluded.annualEnergyKwh}동입니다.</p>}
                   {analysis.summaries.length === 0 ? <p>분석 대상 건물이 없습니다.</p> : <details className="analysis-details">
                     <summary>건물별 결과 ({analysis.summaries.length.toLocaleString('ko-KR')}동)</summary>
-                    {analysis.summaries.map((building) => <p key={building.buildingId}>{building.name} · <span style={{ color: LAYER_COLORS.available }}>설치 후보 {metric(building.availableAreaM2, '㎡')}</span> · <span style={{ color: LAYER_COLORS.qualified }}>음영 고려 패널 {metric(building.panelAreaM2, '㎡')}</span> · 용량 {metric(building.capacityKw, 'kW')} · 발전량 {metric(building.annualEnergyKwh, 'kWh/년')}</p>)}
+                    {analysis.summaries.map((building) => <p key={building.buildingId}>{building.name} · <span style={{ color: LAYER_COLORS.available }}>설치 후보 {metric(building.availableAreaM2, '㎡')}</span> · <span style={{ color: LAYER_COLORS.qualified }}>음영 고려 패널 {metric(building.panelAreaM2, '㎡')}</span>{limitsApplied && <> · <span style={{ color: LAYER_COLORS.final }}>최종 배치 {metric(building.finalPanelAreaM2, '㎡')}</span></>} · 용량 {metric(building.capacityKw, 'kW')} · 발전량 {metric(building.annualEnergyKwh, 'kWh/년')}</p>)}
                   </details>}
                   <details className="analysis-details">
                     <summary>분석 기준 및 안내</summary>
-                    <p>설치 후보는 배치 가능한 1×2m 패널입니다. 음영 고려 패널은 그림자를 반영한 연간 일사량이 그림자 없는 경우의 {sunlightThreshold} 이상인 후보입니다. 이 패널들로 설치 용량과 발전량을 계산합니다.</p>
-                    <p>설치 면적 상한은 지역과 사업의 인허가·지원 기준을 따로 확인해야 합니다.</p>
+                    <p>설치 후보는 배치 가능한 1×2m 패널입니다. 음영 고려 패널은 그림자를 반영한 연간 일사량이 그림자 없는 경우의 {sunlightThreshold} 이상인 후보입니다.</p>
+                    {limitsApplied && <p>상한 적용 시 해당 후보를 발전량이 큰 순서로 골라 신규 설치 면적 한도까지 배치합니다. 용량과 발전량은 이 최종 배치 기준입니다.</p>}
                     {analysis.warnings.map((warning) => <p key={warning}>{warning}</p>)}
                   </details>
                 </div>}

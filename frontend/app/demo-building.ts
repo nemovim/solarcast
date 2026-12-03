@@ -7,6 +7,7 @@ export const LAYER_COLORS = {
   roofs: '#dd9b42',
   available: '#18b776',
   qualified: '#c5a3ff',
+  final: '#65e2dc',
 } as const;
 
 export const LAYERS = [
@@ -15,11 +16,12 @@ export const LAYERS = [
   { id: 'roofs', name: '탐지 옥상' },
   { id: 'available', name: '설치 후보' },
   { id: 'qualified', name: '음영 고려 패널' },
+  { id: 'final', name: '상한 반영 배치' },
 ] as const;
 
 type LayerId = (typeof LAYERS)[number]['id'];
 export type LayerVisibility = Record<LayerId, boolean>;
-export const DEFAULT_LAYERS: LayerVisibility = { buildings: true, panels: true, roofs: true, available: true, qualified: true };
+export const DEFAULT_LAYERS: LayerVisibility = { buildings: true, panels: true, roofs: true, available: true, qualified: true, final: true };
 type SceneMap = MapLibreMap;
 
 export const DEMO_BUILDING = {

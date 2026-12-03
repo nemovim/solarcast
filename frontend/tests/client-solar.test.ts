@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import type { Feature, Polygon } from 'geojson';
 import { area as geodesicArea } from '@turf/turf';
 import { annualYield, buildSky, estimateSolar, horizonProfile } from '../app/client-solar';
-import { estimateInstallationCost, estimatePaybackYears } from '../app/analysis';
+import { estimateInstallationCost, estimatePaybackYears, NAJU_FLAT_ROOF_AREA_LIMIT } from '../app/analysis';
 import type { Viewport } from '../app/map-panel';
 import { worldCoordinate, worldPixel, extent } from '../app/client-imagery';
 
@@ -79,6 +79,14 @@ test('footprint estimate includes panel exclusion and neighboring shadows', asyn
     assert.ok(baseline.panelAreaM2! < baseline.availableAreaM2!);
     assert.equal(qualified.properties?.areaM2,baseline.panelAreaM2);
     assert.ok(Math.abs(geodesicArea(qualified)-baseline.panelAreaM2!) < baseline.panelAreaM2!*.01);
+    const panelCoverage = {type:'FeatureCollection',features:[{type:'Feature',geometry:box(-3,-13,15,15),properties:{}}]} as const;
+    // This deliberately small synthetic cap lets one panel through on the unevenly shaded roof.
+    const bestOnly=await estimateSolar(viewport,[],roofs,()=>{},undefined,{ratio:.02,panelCoverage: panelCoverage as never});
+    const best=bestOnly.summaries.find((b)=>b.name==='대상')!;
+    assert.equal(best.panelAreaM2,baseline.panelAreaM2);
+    assert.equal(best.finalPanelAreaM2,2);
+    assert.equal(best.capacityKw,.4);
+    assert.ok(best.annualEnergyKwh! > baseline.annualEnergyKwh! / (baseline.panelAreaM2! / 2) + .1);
     globalThis.fetch=async (input) => String(input).includes('/api/irradiance')
       ? Response.json({monthly:Array(12).fill(100),diffuse:Array(12).fill(40)}) : Response.json({...buildings,features:[buildings.features[0]]});
     const unshaded=await estimateSolar(viewport,[],roofs,()=>{});
@@ -161,10 +169,57 @@ test('totals add computed buildings and count the ones left out', async () => {
     assert.deepEqual(result.buildings.features[0].properties,computed);
     assert.equal(result.totals.availableAreaM2,computed.availableAreaM2);
     assert.equal(result.totals.annualEnergyKwh,computed.annualEnergyKwh);
-    assert.deepEqual(result.excluded,{availableAreaM2:1,panelAreaM2:1,capacityKw:1,annualEnergyKwh:1});
+    assert.deepEqual(result.excluded,{availableAreaM2:1,panelAreaM2:1,finalPanelAreaM2:1,capacityKw:1,annualEnergyKwh:1});
     const none=await estimateSolar(viewport,[],[],()=>{});
     assert.equal(none.totals.availableAreaM2,null);
   } finally { globalThis.fetch=realFetch; }
+});
+
+test('roof cap counts detected panels outside the viewport and leaves incomplete roofs uncalculated', async () => {
+  const lon = 126.7885, lat = 35.0218;
+  const dx = 1 / (111320 * Math.cos(lat * Math.PI / 180)), dy = 1 / 110574;
+  const corners = (left: number, bottom: number, right: number, top: number): Viewport => [
+    [lon + left * dx, lat + bottom * dy], [lon + right * dx, lat + bottom * dy],
+    [lon + right * dx, lat + top * dy], [lon + left * dx, lat + top * dy],
+  ];
+  const box = (left: number, bottom: number, right: number, top: number): Feature<Polygon, { confidence: number }> => {
+    const ring = corners(left, bottom, right, top);
+    return { type: 'Feature', geometry: { type: 'Polygon', coordinates: [[...ring, ring[0]]] }, properties: { confidence: .9 } };
+  };
+  const roof = box(0, 0, 20, 20);
+  const building = { ...roof, properties: { name: '옥상', heightM: 15, heightSource: 'record' } };
+  const existing = box(0, 0, 11, 20);
+  const viewport = corners(5, -2, 22, 22);
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (input) => String(input).includes('/api/irradiance')
+    ? Response.json({ monthly: Array(12).fill(100), diffuse: Array(12).fill(40) })
+    : Response.json({ type: 'FeatureCollection', features: [building] });
+  const analyze = (covered: Feature<Polygon>) => estimateSolar(viewport, [existing], [roof], () => {}, undefined, {
+    ratio: NAJU_FLAT_ROOF_AREA_LIMIT, panelCoverage: { type: 'FeatureCollection', features: [covered] },
+  });
+  try {
+    const capped = await analyze(box(-2, -2, 22, 22));
+    const summary = capped.summaries[0];
+    assert.equal(summary.totalRoofAreaM2, 400);
+    assert.equal(summary.existingPanelAreaM2, 120);
+    assert.deepEqual(summary.areaLimit, { wholeExistingPanelAreaM2: 220, remainingAreaM2: 60 });
+    assert.ok(summary.panelAreaM2! > 60);
+    assert.equal(summary.finalPanelAreaM2, 60);
+    assert.equal(summary.capacityKw, 12);
+    assert.equal(summary.annualEnergyKwh, 11520);
+    assert.equal(capped.totals.finalPanelAreaM2, 60);
+    const final = capped.final_panels.features[0];
+    assert.equal(final.properties?.areaM2, 60);
+    assert.ok(Math.abs(geodesicArea(final) - 60) < .6);
+
+    const incomplete = await analyze(box(5, -2, 22, 22));
+    assert.equal(incomplete.summaries[0].panelAreaM2, summary.panelAreaM2);
+    assert.equal(incomplete.summaries[0].areaLimit, null);
+    assert.equal(incomplete.summaries[0].finalPanelAreaM2, null);
+    assert.equal(incomplete.summaries[0].annualEnergyKwh, null);
+    assert.equal(incomplete.excluded.finalPanelAreaM2, 1);
+    assert.deepEqual(incomplete.final_panels.features, []);
+  } finally { globalThis.fetch = realFetch; }
 });
 
 test('installation cost scales from the published reference and preserves an uncomputed result', () => {

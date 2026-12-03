@@ -16,9 +16,10 @@ function Metric({ label, value, unit, color, formatter = metricNumber }: {
   </div>;
 }
 
-export default function BuildingPopup({ selection, summary, savingsRate, onSavingsRateChange, closeButton, onClose }: {
+export default function BuildingPopup({ selection, summary, roofAreaLimit, savingsRate, onSavingsRateChange, closeButton, onClose }: {
   selection: BuildingInfo | 'demo';
   summary?: Summary;
+  roofAreaLimit: number | null;
   savingsRate: number | null;
   onSavingsRateChange: (rate: number | null) => void;
   closeButton: RefObject<HTMLButtonElement | null>;
@@ -50,12 +51,20 @@ export default function BuildingPopup({ selection, summary, savingsRate, onSavin
           <Metric label="옥상 전체 면적 (추정)" value={result.totalRoofAreaM2} unit="㎡" color={LAYER_COLORS.buildings} />
           {summary && <Metric label="탐지 옥상 면적" value={summary.roofAreaM2} unit="㎡" color={LAYER_COLORS.roofs} />}
           <Metric label="기존 패널 면적" value={result.existingPanelAreaM2} unit="㎡" color={LAYER_COLORS.panels} />
+          {summary && roofAreaLimit !== null && <>
+            <Metric label="건물 전체 기존 패널 면적" value={summary.areaLimit?.wholeExistingPanelAreaM2 ?? null} unit="㎡" color={LAYER_COLORS.panels} />
+            <Metric label={`신규 설치 면적 한도 (${roofAreaLimit.toLocaleString('ko-KR', { style: 'percent' })} 적용)`} value={summary.areaLimit?.remainingAreaM2 ?? null} unit="㎡" />
+          </>}
           <Metric label="신규 설치 후보 면적" value={result.availableAreaM2} unit="㎡" color={LAYER_COLORS.available} />
           <Metric label="음영 고려 패널 면적" value={result.panelAreaM2} unit="㎡" color={LAYER_COLORS.qualified} />
+          {summary && roofAreaLimit !== null && <Metric label="상한 반영 최종 배치 면적" value={summary.finalPanelAreaM2} unit="㎡" color={LAYER_COLORS.final} />}
         </dl>
         {summary && <p className="building-cost-note">{summary.roofAreaM2 === null
           ? '탐지된 옥상이 없어 신규 배치를 계산하지 못했습니다.'
           : '탐지 옥상에서 기존 패널과 겹치는 곳을 빼고, 이격 거리를 적용해 신규 패널을 배치합니다.'}</p>}
+        {summary && roofAreaLimit !== null && <p className="building-cost-note">{summary.areaLimit
+          ? '전체 옥상 추정 면적에 상한을 적용하고 기존 패널 전체 면적을 뺍니다. 한도 안에서 발전량이 높은 패널부터 선택합니다.'
+          : '전체 옥상의 기존 패널을 확인할 수 있는 사전 추론 범위가 필요합니다.'}</p>}
         <dl className="building-metrics" aria-label="발전량과 회수기간">
           <Metric label="설치 용량" value={result.capacityKw} unit="kW" />
           <Metric label="예상 연간 발전량" value={result.annualEnergyKwh} unit="kWh/년" />

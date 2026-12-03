@@ -1,6 +1,11 @@
 import type { FeatureCollection, Geometry, MultiPolygon, Polygon } from 'geojson';
 import type { BuildingInfo } from './vworld-map';
 
+export const NAJU_FLAT_ROOF_AREA_LIMIT = 0.7;
+export const NAJU_ROOF_LIMIT_SOURCE = 'https://www.elis.go.kr/allalr/selectAlrBdtOne?alrNo=12170106212005&histNo=031#attList002';
+
+type AreaLimit = { wholeExistingPanelAreaM2: number; remainingAreaM2: number };
+
 export type Summary = BuildingInfo & {
   buildingId: string;
   totalRoofAreaM2: number;
@@ -8,6 +13,8 @@ export type Summary = BuildingInfo & {
   existingPanelAreaM2: number;
   availableAreaM2: number | null;
   panelAreaM2: number | null;
+  areaLimit: AreaLimit | null;
+  finalPanelAreaM2: number | null;
   capacityKw: number | null;
   annualEnergyKwh: number | null;
 };
@@ -28,15 +35,20 @@ export function estimatePaybackYears(installationCost: number | null, annualEner
   return Number.isFinite(years) && years > 0 ? years : null;
 }
 
+export const ANALYSIS_METRICS = ['availableAreaM2', 'panelAreaM2', 'finalPanelAreaM2', 'capacityKw', 'annualEnergyKwh'] as const;
+type AnalysisMetric = (typeof ANALYSIS_METRICS)[number];
+
 export type AnalysisResult = {
   buildings: FeatureCollection<Polygon | MultiPolygon, Summary>;
   existing_panels: FeatureCollection<Geometry>;
   available_roofs: FeatureCollection<Polygon | MultiPolygon>;
   qualified_panels: FeatureCollection<Polygon | MultiPolygon>;
+  final_panels: FeatureCollection<Polygon | MultiPolygon>;
+  roofAreaLimit: number | null;
   summaries: Summary[];
   warnings: string[];
-  totals: { availableAreaM2: number | null; panelAreaM2: number | null; capacityKw: number | null; annualEnergyKwh: number | null };
+  totals: Record<AnalysisMetric, number | null>;
   // Number of buildings left out of each total because their value was not computed.
-  excluded: { availableAreaM2: number; panelAreaM2: number; capacityKw: number; annualEnergyKwh: number };
+  excluded: Record<AnalysisMetric, number>;
   models: { roof: string | null; panel: string };
 };
