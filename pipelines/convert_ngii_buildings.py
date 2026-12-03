@@ -158,24 +158,67 @@ def parse_polygon(body: bytes):
     return {'type': 'MultiPolygon', 'coordinates': polygons}
 
 
-def convert_zip(zip_path: Path, out_path: Path, layer_prefix: str = 'N3A_B0010000') -> dict:
+def _find_member(names: list[str], filename: str) -> str | None:
+    target = filename.lower()
+    for name in names:
+        if name.lower() == target or name.lower().endswith('/' + target):
+            return name
+    return None
+
+
+def _features_bounds(features: list[dict]) -> list[float] | None:
+    w = s = float('inf')
+    e = n = float('-inf')
+    for feat in features:
+        geom = feat.get('geometry') or {}
+        coords = geom.get('coordinates') or []
+        rings = coords if geom.get('type') == 'Polygon' else [r for p in coords for r in p]
+        for ring in rings:
+            for pt in ring:
+                x, y = pt[0], pt[1]
+                if x < w: w = x
+                if x > e: e = x
+                if y < s: s = y
+                if y > n: n = y
+    if not math.isfinite(w):
+        return None
+    return [w, s, e, n]
+
+
+def read_zip_features(zip_path: Path, layer_prefix: str = 'N3A_B0010000') -> tuple[list[float], list[dict]]:
     with zipfile.ZipFile(zip_path) as zf:
-        encoding = zf.read(f'{layer_prefix}.cpg').decode('ascii', 'ignore').strip() or 'utf-8'
-        with zf.open(f'{layer_prefix}.shp') as sf, zf.open(f'{layer_prefix}.dbf') as df:
+        names = zf.namelist()
+        shp_member = _find_member(names, f'{layer_prefix}.shp')
+        dbf_member = _find_member(names, f'{layer_prefix}.dbf')
+        if not shp_member or not dbf_member:
+            raise FileNotFoundError(f'{layer_prefix}.shp/.dbf not found in {zip_path}')
+        cpg_member = _find_member(names, f'{layer_prefix}.cpg')
+        cpg_encoding = zf.read(cpg_member).decode('ascii', 'ignore').strip() if cpg_member else ''
+        with zf.open(shp_member) as sf, zf.open(dbf_member) as df:
             shdr = sf.read(100)
             bx0, by0, bx1, by1 = struct.unpack('<4d', shdr[36:68])
-            w_min, s_min = epsg5179_to_wgs84(bx0, by0)
-            e_max, n_max = epsg5179_to_wgs84(bx1, by1)
+            corners = [
+                epsg5179_to_wgs84(bx0, by0),
+                epsg5179_to_wgs84(bx0, by1),
+                epsg5179_to_wgs84(bx1, by0),
+                epsg5179_to_wgs84(bx1, by1),
+            ]
+            w_min = min(p[0] for p in corners)
+            s_min = min(p[1] for p in corners)
+            e_max = max(p[0] for p in corners)
+            n_max = max(p[1] for p in corners)
 
             dhdr = df.read(32)
             num_rec, hdr_len, rec_len = struct.unpack('<IHH', dhdr[4:12])
+            ldid = dhdr[29]
+            encoding = cpg_encoding or ('cp949' if ldid == 0x4E else 'utf-8')
             raw_f = df.read(hdr_len - 32)
             fields: dict[str, tuple[int, int]] = {}
             off = 1
             for i in range(0, len(raw_f) - 1, 32):
                 if raw_f[i] == 0x0D:
                     break
-                name = raw_f[i:i + 11].split(b'\x00')[0].decode('ascii', 'ignore')
+                name = raw_f[i:i + 11].split(b'\x00')[0].decode('ascii', 'ignore').lower()
                 flen = raw_f[i + 16]
                 fields[name] = (off, flen)
                 off += flen
@@ -193,9 +236,10 @@ def convert_zip(zip_path: Path, out_path: Path, layer_prefix: str = 'N3A_B001000
                     continue
 
                 def get(field: str) -> str:
-                    if field not in fields:
+                    key = field.lower()
+                    if key not in fields:
                         return ''
-                    o, l = fields[field]
+                    o, l = fields[key]
                     return rec[o:o + l].decode(encoding, 'ignore').strip('\x00 ')
 
                 bname = get('name')
@@ -235,25 +279,132 @@ def convert_zip(zip_path: Path, out_path: Path, layer_prefix: str = 'N3A_B001000
                     'properties': props,
                 })
 
+    actual = _features_bounds(features)
+    return actual or [w_min, s_min, e_max, n_max], features
+
+
+def _valid_box(box: object) -> list[float] | None:
+    if isinstance(box, list) and len(box) == 4 and all(isinstance(v, (int, float)) and math.isfinite(v) for v in box):
+        return [float(v) for v in box]
+    return None
+
+
+def _add_coverage_box(boxes: list[list[float]], box: list[float]) -> None:
+    if box not in boxes:
+        boxes.append(box)
+
+
+def convert_zips(
+    zip_paths: list[Path],
+    out_path: Path,
+    layer_prefix: str = 'N3A_B0010000',
+    merge_base: Path | None = None,
+) -> dict:
+    features: list[dict] = []
+    dedup_index: dict[tuple[str, str], int] = {}
+    coverage_bounds: list[list[float]] = []
+
+    def append_feature(feat: dict) -> None:
+        props = feat.get('properties') or {}
+        ufid = props.get('ufid') if isinstance(props.get('ufid'), str) else ''
+        key = ('ufid', ufid) if ufid else ('geom', json.dumps(feat.get('geometry'), separators=(',', ':')))
+        if key in dedup_index:
+            features[dedup_index[key]] = feat
+            return
+        dedup_index[key] = len(features)
+        features.append(feat)
+
+    if merge_base is not None and merge_base.is_file():
+        existing = json.loads(merge_base.read_text(encoding='utf-8'))
+        existing_features = existing.get('features', [])
+        existing_boxes = existing.get('coverageBounds')
+        if isinstance(existing_boxes, list):
+            for raw_box in existing_boxes:
+                box = _valid_box(raw_box)
+                if box:
+                    _add_coverage_box(coverage_bounds, box)
+        if not coverage_bounds:
+            box = _features_bounds(existing_features) or _valid_box(existing.get('bounds'))
+            if box:
+                _add_coverage_box(coverage_bounds, box)
+        for feat in existing_features:
+            append_feature(feat)
+
+    region_counts: list[dict[str, object]] = []
+    for zip_path in zip_paths:
+        region_bounds, region_features = read_zip_features(zip_path, layer_prefix=layer_prefix)
+        _add_coverage_box(coverage_bounds, region_bounds)
+        for feat in region_features:
+            append_feature(feat)
+        region_counts.append({'path': str(zip_path), 'count': len(region_features), 'bounds': region_bounds})
+
+    if not coverage_bounds:
+        raise ValueError('No building regions were loaded')
+
+    overall_bounds = [
+        min(b[0] for b in coverage_bounds),
+        min(b[1] for b in coverage_bounds),
+        max(b[2] for b in coverage_bounds),
+        max(b[3] for b in coverage_bounds),
+    ]
     collection = {
         'type': 'FeatureCollection',
-        'bounds': [w_min, s_min, e_max, n_max],
+        'bounds': overall_bounds,
+        'coverageBounds': coverage_bounds,
         'source': f'NGII {layer_prefix}',
         'features': features,
     }
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(collection, ensure_ascii=False, separators=(',', ':')), encoding='utf-8')
-    return {'count': len(features), 'bounds': collection['bounds'], 'sizeBytes': out_path.stat().st_size}
+    return {
+        'count': len(features),
+        'bounds': overall_bounds,
+        'coverageBounds': coverage_bounds,
+        'regions': region_counts,
+        'sizeBytes': out_path.stat().st_size,
+    }
+
+
+def convert_zip(zip_path: Path, out_path: Path, layer_prefix: str = 'N3A_B0010000') -> dict:
+    return convert_zips([zip_path], out_path, layer_prefix=layer_prefix)
+
+
+def _has_layer(zip_path: Path, layer_prefix: str) -> bool:
+    try:
+        with zipfile.ZipFile(zip_path) as zf:
+            names = zf.namelist()
+            return _find_member(names, f'{layer_prefix}.shp') is not None and _find_member(names, f'{layer_prefix}.dbf') is not None
+    except zipfile.BadZipFile:
+        return False
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('zip_path', nargs='?', help='Path to NGII continuous digital map zip')
+    parser.add_argument('zip_paths', nargs='*', help='Paths to NGII continuous digital map zip files')
     parser.add_argument('--output', type=Path, default=Path('data/buildings/ngii-buildings.geojson'))
+    parser.add_argument(
+        '--merge',
+        nargs='?',
+        const='__output__',
+        default=None,
+        help='Merge into an existing GeoJSON (defaults to --output when flag is passed without a path)',
+    )
+    parser.add_argument('--layer-prefix', default='N3A_B0010000')
     args = parser.parse_args()
-    zip_path = Path(args.zip_path) if args.zip_path else Path(sorted(glob.glob('data/buildings/*.zip'))[0])
-    info = convert_zip(zip_path, args.output)
-    print(f'Converted {info["count"]} buildings -> {args.output} ({info["sizeBytes"] / 1024 / 1024:.2f} MB), bounds={info["bounds"]}')
+    if args.zip_paths:
+        zip_paths = [Path(p) for p in args.zip_paths]
+    else:
+        zip_paths = [Path(p) for p in sorted(glob.glob('data/buildings/*.zip')) if _has_layer(Path(p), args.layer_prefix)]
+    if not zip_paths:
+        parser.error(f'No zip files containing {args.layer_prefix}.shp found')
+    merge_base = None
+    if args.merge is not None:
+        merge_base = args.output if args.merge == '__output__' else Path(args.merge)
+    info = convert_zips(zip_paths, args.output, layer_prefix=args.layer_prefix, merge_base=merge_base)
+    print(
+        f'Converted {info["count"]} buildings across {len(info["coverageBounds"])} region(s) -> '
+        f'{args.output} ({info["sizeBytes"] / 1024 / 1024:.2f} MB), coverageBounds={info["coverageBounds"]}'
+    )
 
 
 if __name__ == '__main__':

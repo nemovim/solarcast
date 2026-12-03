@@ -11,7 +11,17 @@ import requests
 from pyproj import Transformer
 from modules.imagery.tiles import tile_transform
 
-_LOCAL_CACHE: dict[str, tuple[tuple[float, float, float, float], list[tuple[tuple[float, float, float, float], dict]]]] = {}
+_LOCAL_CACHE: dict[str, tuple[tuple[tuple[float, float, float, float], ...], list[tuple[tuple[float, float, float, float], dict]]]] = {}
+
+
+def _valid_box(raw) -> tuple[float, float, float, float] | None:
+    if isinstance(raw, (list, tuple)) and len(raw) == 4:
+        try:
+            vals = tuple(float(v) for v in raw)
+        except (TypeError, ValueError):
+            return None
+        return vals
+    return None
 
 
 def _geometry_bounds(geometry: dict) -> tuple[float, float, float, float]:
@@ -51,10 +61,19 @@ def _load_local(path_str: str):
         if box[2] > be: be = box[2]
         if box[3] > bn: bn = box[3]
         items.append((box, feature))
-    raw_bounds = data.get('bounds')
-    bounds = tuple(float(v) for v in raw_bounds) if isinstance(raw_bounds, list) and len(raw_bounds) == 4 else (bw, bs, be, bn)
-    _LOCAL_CACHE[key] = (bounds, items)
-    return bounds, items
+    boxes = []
+    raw_coverage = data.get('coverageBounds')
+    if isinstance(raw_coverage, list):
+        for entry in raw_coverage:
+            parsed = _valid_box(entry)
+            if parsed is not None:
+                boxes.append(parsed)
+    if not boxes:
+        single = _valid_box(data.get('bounds'))
+        boxes.append(single if single is not None else (bw, bs, be, bn))
+    coverage = tuple(boxes)
+    _LOCAL_CACHE[key] = (coverage, items)
+    return coverage, items
 
 
 def fetch_buildings(x, y, *, key, domain='', margin=0, buildings_path=None):
@@ -65,16 +84,15 @@ def fetch_buildings(x, y, *, key, domain='', margin=0, buildings_path=None):
     east, south = project.transform(*(affine * (256 * (margin + 1), 256 * (margin + 1))))
 
     local_source = buildings_path or os.getenv('NGII_BUILDINGS_PATH', '').strip()
-    local_bounds = None
+    local_boxes = None
     features = []
     if local_source:
-        local_bounds, items = _load_local(str(local_source))
-        bw, bs, be, bn = local_bounds
-        if east >= bw and west <= be and north >= bs and south <= bn:
+        local_boxes, items = _load_local(str(local_source))
+        if any(east >= bw and west <= be and north >= bs and south <= bn for bw, bs, be, bn in local_boxes):
             for (iw, is_, ie, in_), feature in items:
                 if ie >= west and iw <= east and in_ >= south and is_ <= north:
                     features.append(feature)
-            if west >= bw and south >= bs and east <= be and north <= bn:
+            if any(west >= bw and south >= bs and east <= be and north <= bn for bw, bs, be, bn in local_boxes):
                 return features
 
     for page in range(1, 11):
@@ -98,12 +116,12 @@ def fetch_buildings(x, y, *, key, domain='', margin=0, buildings_path=None):
         if not isinstance(items, list):
             raise RuntimeError(f'Invalid building response for {x}_{y}')
         for item in items:
-            if local_bounds is not None:
+            if local_boxes is not None:
                 geom = item.get('geometry') or {}
                 if geom.get('type') in ('Polygon', 'MultiPolygon'):
                     iw, is_, ie, in_ = _geometry_bounds(geom)
                     cx, cy = (iw + ie) / 2.0, (is_ + in_) / 2.0
-                    if local_bounds[0] <= cx <= local_bounds[2] and local_bounds[1] <= cy <= local_bounds[3]:
+                    if any(bw <= cx <= be and bs <= cy <= bn for bw, bs, be, bn in local_boxes):
                         continue
             features.append(item)
         total = result.get('page', {}).get('total')

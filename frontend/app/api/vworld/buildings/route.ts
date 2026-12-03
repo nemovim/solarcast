@@ -15,7 +15,11 @@ const text = (value: unknown) => typeof value === 'string' ? value.trim().slice(
 
 type BuildingFeature = BuildingCollection['features'][number];
 type Box = [number, number, number, number];
-type LocalDataset = { bounds: Box; items: { box: Box; feature: BuildingFeature }[] };
+type LocalDataset = { boxes: Box[]; items: { box: Box; feature: BuildingFeature }[] };
+
+function isBox(value: unknown): value is Box {
+  return Array.isArray(value) && value.length === 4 && value.every((n) => typeof n === 'number' && Number.isFinite(n));
+}
 
 // The map and the analysis load different bounds, so their result order can differ.
 function buildingId(geometry: BuildingFeature['geometry']): string {
@@ -50,7 +54,7 @@ function getLocalBuildings(): LocalDataset | null {
   const file = candidates.find((candidate) => existsSync(candidate));
   if (!file) { cachedLocal = null; return null; }
   try {
-    const raw = JSON.parse(readFileSync(file, 'utf-8')) as BuildingCollection & { bounds?: Box };
+    const raw = JSON.parse(readFileSync(file, 'utf-8')) as BuildingCollection & { bounds?: Box; coverageBounds?: Box[] };
     if (raw.type !== 'FeatureCollection' || !Array.isArray(raw.features)) { cachedLocal = null; return null; }
     let bw = Infinity, bs = Infinity, be = -Infinity, bn = -Infinity;
     const items: LocalDataset['items'] = [];
@@ -64,8 +68,9 @@ function getLocalBuildings(): LocalDataset | null {
       if (box[3] > bn) bn = box[3];
       items.push({ box, feature: { ...feature, properties: { ...feature.properties, buildingId: buildingId(feature.geometry) } } });
     }
-    const bounds: Box = Array.isArray(raw.bounds) && raw.bounds.length === 4 ? raw.bounds : [bw, bs, be, bn];
-    cachedLocal = items.length ? { bounds, items } : null;
+    const coverage = Array.isArray(raw.coverageBounds) ? raw.coverageBounds.filter(isBox) : [];
+    const boxes: Box[] = coverage.length ? coverage : [isBox(raw.bounds) ? raw.bounds : [bw, bs, be, bn]];
+    cachedLocal = items.length ? { boxes, items } : null;
   } catch {
     cachedLocal = null;
   }
@@ -80,8 +85,8 @@ export async function GET(request: Request) {
   if (w < west || s < south || e > east || n > north || e <= w || n <= s || e - w > 0.055 || n - s > 0.055) return Response.json({ error: 'invalid-bounds' }, { status: 400 });
 
   const local = getLocalBuildings();
-  const overlapsLocal = local !== null && e >= local.bounds[0] && w <= local.bounds[2] && n >= local.bounds[1] && s <= local.bounds[3];
-  const coveredByLocal = local !== null && w >= local.bounds[0] && s >= local.bounds[1] && e <= local.bounds[2] && n <= local.bounds[3];
+  const overlapsLocal = local !== null && local.boxes.some(([bw, bs, be, bn]) => e >= bw && w <= be && n >= bs && s <= bn);
+  const coveredByLocal = local !== null && local.boxes.some(([bw, bs, be, bn]) => w >= bw && s >= bs && e <= be && n <= bn);
 
   const features: BuildingCollection['features'] = [];
   let partial = false;
@@ -122,7 +127,7 @@ export async function GET(request: Request) {
         if (local && overlapsLocal) {
           const [bw, bs, be, bn] = geometryBounds(geometry);
           const cx = (bw + be) / 2, cy = (bs + bn) / 2;
-          if (cx >= local.bounds[0] && cx <= local.bounds[2] && cy >= local.bounds[1] && cy <= local.bounds[3]) continue;
+          if (local.boxes.some(([lw, ls, le, ln]) => cx >= lw && cx <= le && cy >= ls && cy <= ln)) continue;
         }
         const p = feature.properties ?? {};
         const height = positive(p.heit ?? p.height);
